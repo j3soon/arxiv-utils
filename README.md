@@ -145,6 +145,8 @@ For ArXiv PDF / abstract tabs:
 
 We do not gather your personal data. If in doubt, please refer to the source code.
 
+On Chrome and Edge, when a PDF named after its DOI is downloaded (e.g., from the ACM Digital Library), the extension sends that DOI to the [Crossref API](https://api.crossref.org) to look up the paper's title and authors for the filename. No other data is sent.
+
 ### Chrome / Edge Permissions
 
 - `tabs`: On extension button click, open a new tab and move it to the right of the old active tab.

@@ -7,6 +7,11 @@
 // We recognise that name, look the paper up in the arXiv API and suggest the
 // filename built from the user's filename format.
 //
+// PDFs from other publishers (e.g., ACM, Springer, IEEE conference proceedings) are
+// recognised by their DOI, either in the download URL or, for `blob:` downloads,
+// from a DOI-style filename such as ACM's `3292500.3330701.pdf`, and looked up in
+// the Crossref API.
+//
 // The filename helpers below mirror the ones in content.js (which is a classic
 // content script and cannot be imported from this module).
 
@@ -18,6 +23,16 @@ const API_TIMEOUT_MS = 8000;
 // New-style arXiv ids (0704.0001 onwards), optionally with a version and .pdf suffix.
 const ARXIV_FILENAME_REGEXP = /^(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?$/i;
 const ARXIV_URL_REGEXP = /^https?:\/\/(?:export\.|browse\.|www\.)?arxiv\.org\/pdf\//i;
+
+// A DOI anywhere in a URL, e.g. https://dl.acm.org/doi/pdf/10.1145/3292500.3330701.
+// Only single-segment suffixes are matched, so a path continuing after the DOI (e.g. a
+// supplementary file under .../10.1145/xxx/suppl_file/) is not taken as part of it.
+const DOI_IN_URL_REGEXP = /\b(10\.\d{4,9}\/[^?#\s/]+)/;
+// DOI suffixes that publishers use as the PDF filename, so the DOI can be rebuilt from
+// a `blob:` download's name alone.
+const DOI_FILENAME_RULES = [
+  { prefix: '10.1145', regexp: /^(\d{7}\.\d{7})(?:\.pdf)?$/i },  // ACM
+];
 
 // Filenames this extension already chose for its own downloads, keyed by URL. Each URL
 // keeps a queue, because the same PDF can be requested again before the first
@@ -68,6 +83,38 @@ export function getArxivIdFromDownload(item) {
   return match ? match[1] : null;
 }
 
+function getDoiFromUrl(url) {
+  let path = url;
+  try {
+    const parsed = new URL(url);
+    path = decodeURIComponent(parsed.pathname + parsed.search);
+  } catch (error) { /* keep the raw URL */ }
+  const match = path.match(DOI_IN_URL_REGEXP);
+  return match ? match[1].replace(/\.pdf$/i, '') : null;
+}
+
+// Return the DOI if this download looks like a paper PDF named after its DOI,
+// otherwise null. The filename must be the DOI's last part (e.g. `3292500.3330701.pdf`
+// for 10.1145/3292500.3330701), so supplementary files under the same DOI are skipped.
+export function getDoiFromDownload(item) {
+  const filename = basename(item.filename).replace(/\.pdf$/i, '').toLowerCase();
+  if (!filename)
+    return null;
+  for (const url of [item.finalUrl, item.url]) {
+    const doi = url && !url.startsWith('blob:') ? getDoiFromUrl(url) : null;
+    if (doi && doi.split('/').pop().toLowerCase() === filename)
+      return doi;
+  }
+  if ((item.finalUrl || item.url || '').startsWith('blob:')) {
+    for (const rule of DOI_FILENAME_RULES) {
+      const match = basename(item.filename).match(rule.regexp);
+      if (match)
+        return `${rule.prefix}/${match[1]}`;
+    }
+  }
+  return null;
+}
+
 function decodeXmlEntities(text) {
   return text
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
@@ -115,6 +162,51 @@ export function parseArticleInfo(xml) {
     updatedDay: (updated[2] || '').split('T')[0],
     version: versionMatch ? versionMatch[1] : '',
   };
+}
+
+function cleanCrossrefText(text) {
+  // Crossref titles may contain markup such as <i>…</i> and HTML entities.
+  return decodeXmlEntities(String(text || '').replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+}
+
+// Read a Crossref /works/{doi} response into the fields used by the filename format.
+// DOI papers have no arXiv version, so `version` is empty.
+export function parseCrossrefWork(json) {
+  const work = json && json.message;
+  const title = cleanCrossrefText(work?.title?.[0]);
+  if (!title)
+    return null;
+  const subtitle = cleanCrossrefText(work.subtitle?.[0]);
+  const names = (work.author || [])
+    .map(author => cleanCrossrefText(author.name || [author.given, author.family].filter(Boolean).join(' ')))
+    .filter(Boolean);
+  const firstAuthor = names[0] || '';
+  const firstAuthorFamilyName = cleanCrossrefText(work.author?.[0]?.family) || firstAuthor.split(' ').pop();
+  const [year, month, day] = ((work.published || work.issued)?.['date-parts']?.[0] || [])
+    .map(part => String(part));
+  const pad = part => part ? part.padStart(2, '0') : '';
+  return {
+    escapedTitle: subtitle ? `${title}: ${subtitle}` : title,
+    firstAuthor,
+    firstAuthorFamilyName,
+    firstAuthorFamilyNameLowerCase: firstAuthorFamilyName.toLowerCase(),
+    authors: names.join(', '),
+    publishedYear: year || '',
+    updatedYear: year || '',
+    publishedYear2Digits: (year || '').slice(-2),
+    updatedYear2Digits: (year || '').slice(-2),
+    publishedMonth: pad(month),
+    updatedMonth: pad(month),
+    publishedDay: pad(day),
+    updatedDay: pad(day),
+    version: '',
+  };
+}
+
+// Without a version (DOI papers), drop "v${version}" and the separator before it, so
+// the default format gives "..., 2019.pdf" instead of "..., 2019, v.pdf".
+function removeEmptyVersion(filenameFormat) {
+  return filenameFormat.replace(/[\s,._-]*v\$\{version\}/g, '').replace(/\$\{version\}/g, '');
 }
 
 function formatFileName(filenameFormat, id, articleInfo) {
@@ -178,29 +270,56 @@ function applyFilenameReplacementRules(fileName, rules) {
   return (base || 'download') + suffix;
 }
 
-export async function buildFilenameAsync(id, fetchImpl = fetch, storage = chrome.storage.sync) {
+async function fetchTextWithTimeout(url, fetchImpl) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-  let xml;
   try {
-    const response = await fetchImpl(`https://export.arxiv.org/api/query?id_list=${id}`, { signal: controller.signal });
+    const response = await fetchImpl(url, { signal: controller.signal });
     if (!response.ok)
       throw new Error(`HTTP ${response.status}`);
-    xml = await response.text();
+    return await response.text();
   } finally {
     clearTimeout(timer);
   }
-  const articleInfo = parseArticleInfo(xml);
-  if (!articleInfo)
-    throw new Error('No article found in arXiv API response');
+}
+
+async function formatWithUserOptions(id, articleInfo, storage) {
   const options = await storage.get({
     'filename_format': DEFAULT_FILENAME_FORMAT,
     'filename_replacement_rules': DEFAULT_FILENAME_REPLACEMENT_RULES,
   });
+  const filenameFormat = articleInfo.version ? options.filename_format : removeEmptyVersion(options.filename_format);
   return applyFilenameReplacementRules(
-    formatFileName(options.filename_format, id, articleInfo),
+    formatFileName(filenameFormat, id, articleInfo),
     parseFilenameReplacementRules(options.filename_replacement_rules)
   );
+}
+
+export async function buildFilenameAsync(id, fetchImpl = fetch, storage = chrome.storage.sync) {
+  const xml = await fetchTextWithTimeout(`https://export.arxiv.org/api/query?id_list=${id}`, fetchImpl);
+  const articleInfo = parseArticleInfo(xml);
+  if (!articleInfo)
+    throw new Error('No article found in arXiv API response');
+  return formatWithUserOptions(id, articleInfo, storage);
+}
+
+export async function buildDoiFilenameAsync(doi, fetchImpl = fetch, storage = chrome.storage.sync) {
+  const text = await fetchTextWithTimeout(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, fetchImpl);
+  const articleInfo = parseCrossrefWork(JSON.parse(text));
+  if (!articleInfo)
+    throw new Error('No work found in Crossref API response');
+  return formatWithUserOptions(doi, articleInfo, storage);
+}
+
+// Return how to look up this download's paper, or null to leave it alone.
+function findPaperLookup(item) {
+  const arxivId = getArxivIdFromDownload(item);
+  if (arxivId)
+    return { id: arxivId, buildFilename: () => buildFilenameAsync(arxivId) };
+  const doi = getDoiFromDownload(item);
+  if (doi)
+    return { id: doi, buildFilename: () => buildDoiFilenameAsync(doi) };
+  return null;
 }
 
 // Listener for chrome.downloads.onDeterminingFilename.
@@ -215,12 +334,13 @@ export function onDeterminingFilename(item, suggest) {
     suggest();
     return;
   }
-  const id = getArxivIdFromDownload(item);
-  if (!id) {
+  const lookup = findPaperLookup(item);
+  if (!lookup) {
     suggest();
     return;
   }
-  buildFilenameAsync(id).then(filename => {
+  const { id } = lookup;
+  lookup.buildFilename().then(filename => {
     console.log(LOG_PREFIX, `Renaming downloaded ${basename(item.filename)} to: ${filename}`);
     suggest({ filename, conflictAction: 'uniquify' });
   }).catch(error => {
