@@ -25,10 +25,11 @@ const ARXIV_FILENAME_REGEXP = /^(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?$/i;
 const ARXIV_URL_REGEXP = /^https?:\/\/(?:export\.|browse\.|www\.)?arxiv\.org\/pdf\//i;
 
 // A DOI at the end of a URL's path, e.g. https://dl.acm.org/doi/pdf/10.1145/3292500.3330701.
+// It is matched against the pathname only, so a DOI in a query parameter is ignored.
 // Only single-segment suffixes are matched, and the DOI must end the path, so a file
 // under it (e.g. a supplementary file under .../10.1145/xxx/suppl_file/) is not taken
 // for the paper, even when it is named after the DOI suffix.
-const DOI_IN_URL_REGEXP = /\b(10\.\d{4,9}\/[^?#\s/]+)(?=$|[?#])/;
+const DOI_IN_PATH_REGEXP = /\b(10\.\d{4,9}\/[^?#\s/]+)$/;
 // DOI suffixes that publishers use as the PDF filename, so the DOI can be rebuilt from
 // a `blob:` download's name alone.
 const DOI_FILENAME_RULES = [
@@ -85,12 +86,16 @@ export function getArxivIdFromDownload(item) {
 }
 
 function getDoiFromUrl(url) {
-  let path = url;
+  let path;
   try {
-    const parsed = new URL(url);
-    path = decodeURIComponent(parsed.pathname + parsed.search);
-  } catch (error) { /* keep the raw URL */ }
-  const match = path.match(DOI_IN_URL_REGEXP);
+    path = new URL(url).pathname;
+  } catch (error) {
+    return null;
+  }
+  try {
+    path = decodeURIComponent(path);
+  } catch (error) { /* keep the encoded pathname */ }
+  const match = path.match(DOI_IN_PATH_REGEXP);
   return match ? match[1].replace(/\.pdf$/i, '') : null;
 }
 
