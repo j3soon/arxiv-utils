@@ -134,6 +134,14 @@ test.describe('DOI rules', () => {
     expect(doiOf('blob:https://viewer.test/abc', 'document.pdf')).toBeNull();
   });
 
+  test('inserts metadata as literal text', async () => {
+    const work = { message: { ...crossrefWork.message, title: ['Cost $& of ${firstAuthor} in $$'], subtitle: [] } };
+    const fetchWork = async () => new Response(JSON.stringify(work));
+    const storage = { get: async defaults => ({ ...defaults, filename_format: '${title} - ${firstAuthor}.pdf' }) };
+    expect(await renamer.buildDoiFilenameAsync(acmDoi, fetchWork, storage))
+      .toBe('Cost $& of ${firstAuthor} in $$ - Ada Lovelace.pdf');
+  });
+
   test('drops the version from the filename format', async () => {
     const fetchWork = async () => new Response(JSON.stringify(crossrefWork));
     const storage = format => ({ get: async defaults => ({ ...defaults, filename_format: format }) });
