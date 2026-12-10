@@ -126,6 +126,7 @@ test.describe('DOI rules', () => {
 
   test('ignores downloads not named after the DOI', () => {
     expect(doiOf('https://dl.acm.org/doi/suppl/10.1145/3292500.3330701/suppl_file/appendix.pdf', 'appendix.pdf')).toBeNull();
+    expect(doiOf('https://dl.acm.org/doi/suppl/10.1145/3292500.3330701/suppl_file/3292500.3330701.pdf', '3292500.3330701.pdf')).toBeNull();
     expect(doiOf('https://dl.acm.org/doi/pdf/10.1145/3292500.3330701', 'slides.pdf')).toBeNull();
     expect(doiOf('https://example.com/files/2010.12345/x.pdf', 'x.pdf')).toBeNull();
     expect(doiOf('https://example.com/3292500.3330701.pdf', '3292500.3330701.pdf')).toBeNull();
