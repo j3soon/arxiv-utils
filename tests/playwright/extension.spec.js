@@ -112,6 +112,30 @@ test('removes characters that are invalid in download filenames', async ({ exten
   expect(await worker.evaluate(() => globalThis.testDownloads[0].filename)).toBe('A,B, C_, Jane Doe et al., 2025, v2.pdf');
 });
 
+test('substitutes filename placeholders literally and only once', async ({ extension }) => {
+  const { context, worker } = extension;
+  const title = 'Cost $& of ${firstAuthor} in $$';
+  await context.route('https://export.arxiv.org/api/query**', route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/xml',
+      body: articleXml.replace('Sample Paper: A Test', () => title.replace('&', '&amp;')),
+    }));
+  await worker.evaluate(async () => {
+    await chrome.storage.sync.set({ filename_format: '${title} - ${firstAuthor}.pdf' });
+    globalThis.testDownloads = [];
+    chrome.downloads.download = async options => globalThis.testDownloads.push(options);
+  });
+  const page = await context.newPage();
+  await page.goto(abstractUrl);
+  await expect(page).toHaveTitle(`${title} | Abstract`);
+  await expect(page.locator('#arxiv-utils-direct-download-a')).toHaveAttribute('href', '#');
+  await page.locator('#arxiv-utils-direct-download-a').click();
+  await expect.poll(() => worker.evaluate(() => globalThis.testDownloads.length)).toBe(1);
+  expect(await worker.evaluate(() => globalThis.testDownloads[0].filename))
+    .toBe('Cost $& of ${firstAuthor} in $$ - Jane Doe.pdf');
+});
+
 test('options save, reload, affect downloads, and reset', async ({ extension }) => {
   const { context, worker, id } = extension;
   const options = await context.newPage();

@@ -3,12 +3,17 @@ const path = require('path');
 const { test, expect } = require('@playwright/test');
 const { abstractUrl, pdfUrl, abstractHtml, articleXml } = require('./fixtures');
 
-async function openFirefoxAbstract(page, html = abstractHtml) {
+async function openFirefoxAbstract(page, {
+  html = abstractHtml,
+  xml = articleXml,
+  title = 'Sample Paper: A Test',
+  storage = {},
+} = {}) {
   await page.setViewportSize({ width: 360, height: 780 });
-  await page.addInitScript(() => {
+  await page.addInitScript(storage => {
     window.testDownloads = [];
     window.browser = {
-      storage: { sync: { get: async defaults => defaults } },
+      storage: { sync: { get: async defaults => ({ ...defaults, ...storage }) } },
       downloads: { download: async () => 1 },
       i18n: { getMessage: key => key },
       runtime: {
@@ -26,7 +31,7 @@ async function openFirefoxAbstract(page, html = abstractHtml) {
       webRequest: { onBeforeRequest: { addListener: () => {} } },
       bookmarks: { onCreated: { addListener: () => {} } },
     };
-  });
+  }, storage);
   await page.route('https://arxiv.org/abs/**', route =>
     route.fulfill({ status: 200, contentType: 'text/html', body: html }));
   await page.route('https://export.arxiv.org/api/query**', route =>
@@ -34,7 +39,7 @@ async function openFirefoxAbstract(page, html = abstractHtml) {
       status: 200,
       contentType: 'application/xml',
       headers: { 'access-control-allow-origin': '*' },
-      body: articleXml,
+      body: xml,
     }));
   await page.route('https://extension.test/**', route =>
     route.fulfill({
@@ -47,7 +52,7 @@ async function openFirefoxAbstract(page, html = abstractHtml) {
   await page.addScriptTag({ type: 'module', url: 'https://extension.test/background.js' });
   await page.waitForFunction(() => typeof window.downloadMessage === 'function');
   await page.addScriptTag({ path: path.resolve(__dirname, '../../firefox/content.js') });
-  await expect(page).toHaveTitle('Sample Paper: A Test | Abstract');
+  await expect(page).toHaveTitle(`${title} | Abstract`);
   await expect(page.locator('#arxiv-utils-mobile-direct-download-a')).toHaveAttribute('href', '#');
 }
 
@@ -61,6 +66,19 @@ test('Firefox content script adds working mobile and lower download links', asyn
   expect(await page.evaluate(() => window.testDownloads)).toEqual([
     { url: `${pdfUrl}.pdf`, filename: 'Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf', saveAs: false },
     { url: `${pdfUrl}.pdf`, filename: 'Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf', saveAs: false },
+  ]);
+});
+
+test('Firefox substitutes filename placeholders literally and only once', async ({ page }) => {
+  const title = 'Cost $& of ${firstAuthor} in $$';
+  await openFirefoxAbstract(page, {
+    xml: articleXml.replace('Sample Paper: A Test', () => title.replace('&', '&amp;')),
+    title,
+    storage: { filename_format: '${title} - ${firstAuthor}.pdf' },
+  });
+  await page.locator('#arxiv-utils-direct-download-a').click();
+  expect(await page.evaluate(() => window.testDownloads)).toEqual([
+    { url: `${pdfUrl}.pdf`, filename: 'Cost $& of ${firstAuthor} in $$ - Jane Doe.pdf', saveAs: false },
   ]);
 });
 
