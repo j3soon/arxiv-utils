@@ -121,23 +121,32 @@ function getFilenameReplacementRules(rulesText) {
 }
 
 function formatFileName(filenameFormat, id, articleInfo) {
-  return filenameFormat
-    .replace('${title}', articleInfo.escapedTitle)
-    .replace('${firstAuthor}', articleInfo.firstAuthor)
-    .replace('${firstAuthorFamilyName}', articleInfo.firstAuthorFamilyName)
-    .replace('${firstAuthorFamilyNameLowerCase}', articleInfo.firstAuthorFamilyNameLowerCase)
-    .replace('${authors}', articleInfo.authors)
-    .replace('${publishedYear}', articleInfo.publishedYear)
-    .replace('${updatedYear}', articleInfo.updatedYear)
-    .replace('${publishedYear2Digits}', articleInfo.publishedYear2Digits)
-    .replace('${updatedYear2Digits}', articleInfo.updatedYear2Digits)
-    .replace('${publishedMonth}', articleInfo.publishedMonth)
-    .replace('${updatedMonth}', articleInfo.updatedMonth)
-    .replace('${publishedDay}', articleInfo.publishedDay)
-    .replace('${updatedDay}', articleInfo.updatedDay)
-    .replace('${version}', articleInfo.version)
-    .replace('${paperid}', id)
-  ;
+  const values = new Map([
+    ['title', articleInfo.escapedTitle],
+    ['firstAuthor', articleInfo.firstAuthor],
+    ['firstAuthorFamilyName', articleInfo.firstAuthorFamilyName],
+    ['firstAuthorFamilyNameLowerCase', articleInfo.firstAuthorFamilyNameLowerCase],
+    ['authors', articleInfo.authors],
+    ['publishedYear', articleInfo.publishedYear],
+    ['updatedYear', articleInfo.updatedYear],
+    ['publishedYear2Digits', articleInfo.publishedYear2Digits],
+    ['updatedYear2Digits', articleInfo.updatedYear2Digits],
+    ['publishedMonth', articleInfo.publishedMonth],
+    ['updatedMonth', articleInfo.updatedMonth],
+    ['publishedDay', articleInfo.publishedDay],
+    ['updatedDay', articleInfo.updatedDay],
+    ['version', articleInfo.version],
+    ['paperid', id],
+  ]);
+  // Substitute in one pass so values are literal and cannot expand later placeholders.
+  // Only the first occurrence of each placeholder is replaced.
+  const replaced = new Set();
+  return filenameFormat.replace(/\$\{(\w+)\}/g, (placeholder, name) => {
+    if (!values.has(name) || replaced.has(name))
+      return placeholder;
+    replaced.add(name);
+    return values.get(name);
+  });
 }
 
 function applyFilenameReplacementRules(fileName, rules) {
