@@ -289,6 +289,14 @@ navigation:
   title: Decomposing NeRF for Editing via Feature Field Distillation
   url2: https://papers.nips.cc/paper_files/paper/2022/file/93f250215e4889119807b6fac3a57aec-Paper-Conference.pdf
   description: NIPS abs -> pdf (2022) with `Conference` suffix
+- url: https://proceedings.iclr.cc/paper_files/paper/2026/file/24402f5a0df4ab461aa759ca2ecb8df6-Paper-Conference.pdf
+  url2: https://proceedings.iclr.cc/paper_files/paper/2026/hash/24402f5a0df4ab461aa759ca2ecb8df6-Abstract-Conference.html
+  title2: Gradient-Direction-Aware Density Control for 3D Gaussian Splatting
+  description: ICLR pdf -> abs (2026)
+- url: https://proceedings.iclr.cc/paper_files/paper/2026/hash/24402f5a0df4ab461aa759ca2ecb8df6-Abstract-Conference.html
+  title: Gradient-Direction-Aware Density Control for 3D Gaussian Splatting
+  url2: https://proceedings.iclr.cc/paper_files/paper/2026/file/24402f5a0df4ab461aa759ca2ecb8df6-Paper-Conference.pdf
+  description: ICLR abs -> pdf (2026)
 - url: https://proceedings.mlr.press/v139/sun21c/sun21c.pdf
   url2: https://proceedings.mlr.press/v139/sun21c.html
   title2: "DFAC Framework: Factorizing the Value Function via Quantile Mixture for Multi-Agent Distributional Q-Learning"
