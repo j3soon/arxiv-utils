@@ -193,10 +193,14 @@ navigation:
   description: alphaXiv overview -> arXiv
 - url: https://www.alphaxiv.org/replicate/1706.03762
   url2: https://arxiv.org/abs/1706.03762
+  skip_selenium: True # redirects to OpenResearch, which is tested directly below
   description: alphaXiv replicate -> arXiv
 - url: https://www.alphaxiv.org/audio/1706.03762
   url2: https://arxiv.org/abs/1706.03762
   description: alphaXiv audio -> arXiv
+- url: https://openresearch.sh/abs/1706.03762?paper=Attention+Is+All+You+Need
+  url2: https://arxiv.org/abs/1706.03762
+  description: OpenResearch -> arXiv
 - url: https://openreview.net/pdf?id=LcF-EEt8cCC
   url2: https://openreview.net/forum?id=LcF-EEt8cCC
   title2: Denoising Likelihood Score Matching for Conditional Score-based Data Generation | OpenReview
@@ -285,6 +289,14 @@ navigation:
   title: Decomposing NeRF for Editing via Feature Field Distillation
   url2: https://papers.nips.cc/paper_files/paper/2022/file/93f250215e4889119807b6fac3a57aec-Paper-Conference.pdf
   description: NIPS abs -> pdf (2022) with `Conference` suffix
+- url: https://proceedings.iclr.cc/paper_files/paper/2026/file/24402f5a0df4ab461aa759ca2ecb8df6-Paper-Conference.pdf
+  url2: https://proceedings.iclr.cc/paper_files/paper/2026/hash/24402f5a0df4ab461aa759ca2ecb8df6-Abstract-Conference.html
+  title2: Gradient-Direction-Aware Density Control for 3D Gaussian Splatting
+  description: ICLR pdf -> abs (2026)
+- url: https://proceedings.iclr.cc/paper_files/paper/2026/hash/24402f5a0df4ab461aa759ca2ecb8df6-Abstract-Conference.html
+  title: Gradient-Direction-Aware Density Control for 3D Gaussian Splatting
+  url2: https://proceedings.iclr.cc/paper_files/paper/2026/file/24402f5a0df4ab461aa759ca2ecb8df6-Paper-Conference.pdf
+  description: ICLR abs -> pdf (2026)
 - url: https://proceedings.mlr.press/v139/sun21c/sun21c.pdf
   url2: https://proceedings.mlr.press/v139/sun21c.html
   title2: "DFAC Framework: Factorizing the Value Function via Quantile Mixture for Multi-Agent Distributional Q-Learning"
@@ -320,7 +332,6 @@ navigation:
 - url: https://openaccess.thecvf.com/content/CVPR2022W/VOCVALC/papers/Fu_Coupling_Vision_and_Proprioception_for_Navigation_of_Legged_Robots_CVPRW_2022_paper.pdf
   url2: https://openaccess.thecvf.com/content/CVPR2022W/VOCVALC/html/Fu_Coupling_Vision_and_Proprioception_for_Navigation_of_Legged_Robots_CVPRW_2022_paper.html
   title2: "CVPR 2022 Open Access Repository"
-  selenium_focus: True
   description: CVF pdf -> abs (Workshop with slash)
 - url: https://openaccess.thecvf.com/content/CVPR2022W/VOCVALC/html/Fu_Coupling_Vision_and_Proprioception_for_Navigation_of_Legged_Robots_CVPRW_2022_paper.html
   title: "CVPR 2022 Open Access Repository"
