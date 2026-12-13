@@ -12,6 +12,14 @@
 // from a DOI-style filename such as ACM's `3292500.3330701.pdf`, and looked up in
 // the Crossref API.
 //
+// Some sites need a rule of their own, because their PDF URLs carry no DOI:
+// - ACL Anthology PDFs (e.g., 2023.acl-long.1.pdf or P19-1001.pdf) are named after
+//   their Anthology ID, from which the paper's ACL DOI is rebuilt for Crossref.
+// - bioRxiv and medRxiv PDFs carry their DOI with a version suffix
+//   (e.g., 2023.01.01.522434v1.full.pdf), which is removed before the lookup.
+// - PMLR PDFs are looked up in the citation metadata of the paper's page, which, like
+//   the APIs above, allows cross-origin requests without a host permission.
+//
 // The filename helpers below mirror the ones in content.js (which is a classic
 // content script and cannot be imported from this module).
 
@@ -34,7 +42,24 @@ const DOI_IN_PATH_REGEXP = /\b(10\.\d{4,9}\/[^?#\s/]+)$/;
 // a `blob:` download's name alone.
 const DOI_FILENAME_RULES = [
   { prefix: '10.1145', regexp: /^(\d{7}\.\d{7})(?:\.pdf)?$/i },  // ACM
+  { prefix: '10.1101', regexp: /^(\d{4}\.\d{2}\.\d{2}\.\d{6})v\d+(?:\.full)?(?:\.pdf)?$/i },  // bioRxiv, medRxiv
 ];
+// bioRxiv and medRxiv PDF URLs end with the DOI plus a version, e.g.
+// https://www.biorxiv.org/content/10.1101/2023.01.01.522434v1.full.pdf.
+const BIORXIV_DOI_VERSION_REGEXP = /^(10\.1101\/.+?)v\d+(?:\.full)?$/i;
+
+// ACL Anthology IDs, new style (2023.acl-long.1, 2024.findings-acl.12) and old style
+// (P19-1001), optionally followed by a revision (2023.acl-long.1v2). Volumes
+// (2023.acl-long.pdf) and attachments (2023.acl-long.1.Software.zip) do not match.
+const ACL_ID_REGEXP = /^(\d{4}\.[a-z0-9]+(?:-[a-z0-9]+)*\.\d+|[a-z]\d{2}-\d{4})(?:v\d+)?(?:\.pdf)?$/i;
+// e.g. https://aclanthology.org/2023.acl-long.1.pdf, https://www.aclweb.org/anthology/P19-1001.pdf
+const ACL_URL_REGEXP = /^https?:\/\/(?:(?:www\.)?aclanthology\.org|(?:www\.)?aclweb\.org\/anthology)\//i;
+
+// PMLR PDFs, e.g. https://proceedings.mlr.press/v202/zhang23a/zhang23a.pdf, or in older
+// volumes https://proceedings.mlr.press/v37/ioffe15.pdf. Their pages are at
+// https://proceedings.mlr.press/v202/zhang23a.html. Supplements (zhang23a-supp.pdf) do
+// not match.
+const PMLR_PDF_PATH_REGEXP = /^\/(v\d+)\/(?:([^/]+)\/)?([^/]+)\.pdf$/i;
 
 // Filenames this extension already chose for its own downloads, keyed by URL. Each URL
 // keeps a queue, because the same PDF can be requested again before the first
@@ -109,7 +134,7 @@ export function getDoiFromDownload(item) {
   for (const url of [item.finalUrl, item.url]) {
     const doi = url && !url.startsWith('blob:') ? getDoiFromUrl(url) : null;
     if (doi && doi.split('/').pop().toLowerCase() === filename)
-      return doi;
+      return doi.replace(BIORXIV_DOI_VERSION_REGEXP, '$1');
   }
   if ((item.finalUrl || item.url || '').startsWith('blob:')) {
     for (const rule of DOI_FILENAME_RULES) {
@@ -117,6 +142,73 @@ export function getDoiFromDownload(item) {
       if (match)
         return `${rule.prefix}/${match[1]}`;
     }
+  }
+  return null;
+}
+
+function getUrlPathBasename(url) {
+  try {
+    const name = new URL(url).pathname.split('/').pop();
+    try {
+      return decodeURIComponent(name);
+    } catch (error) {
+      return name;
+    }
+  } catch (error) {
+    return '';
+  }
+}
+
+// Return the ACL Anthology ID (without a revision suffix) if this download is an ACL
+// Anthology paper PDF, otherwise null. From aclanthology.org the filename must be the
+// URL's last part; a `blob:` download is recognised by its filename alone.
+export function getAclIdFromDownload(item) {
+  const filename = basename(item.filename);
+  const match = filename.match(ACL_ID_REGEXP);
+  if (!match)
+    return null;
+  if ((item.finalUrl || item.url || '').startsWith('blob:'))
+    return match[1];
+  for (const url of [item.finalUrl, item.url]) {
+    if (url && ACL_URL_REGEXP.test(url) && getUrlPathBasename(url).toLowerCase() === filename.toLowerCase())
+      return match[1];
+  }
+  return null;
+}
+
+// The DOIs an ACL Anthology paper may have, most likely first. Papers from 2014 and
+// some from 2015 have DOIs under 10.3115, later ones under 10.18653. Many papers, e.g.
+// from older venues and some workshops, have none.
+export function getAclDois(aclId) {
+  const oldStyle = aclId.match(/^[a-z](\d{2})-/i);
+  if (!oldStyle)
+    return [`10.18653/v1/${aclId}`];
+  const id = aclId.toUpperCase();
+  return Number(oldStyle[1]) <= 15 ? [`10.3115/v1/${id}`, `10.18653/v1/${id}`] : [`10.18653/v1/${id}`];
+}
+
+// Return the PMLR paper's key and page URL if this download is a PMLR paper PDF named
+// after the URL's last part, otherwise null.
+export function getPmlrPageFromDownload(item) {
+  const filename = basename(item.filename).toLowerCase();
+  for (const candidate of [item.finalUrl, item.url]) {
+    let url;
+    try {
+      url = new URL(candidate);
+    } catch (error) {
+      continue;
+    }
+    if (!/^https?:$/.test(url.protocol) || url.hostname !== 'proceedings.mlr.press')
+      continue;
+    const match = url.pathname.match(PMLR_PDF_PATH_REGEXP);
+    if (!match)
+      continue;
+    const [, volume, folder, key] = match;
+    if (folder ? folder !== key : /-supp$/i.test(key))
+      continue;
+    if (`${key}.pdf`.toLowerCase() !== filename)
+      continue;
+    return { id: key, pageUrl: `https://proceedings.mlr.press/${volume}/${key}.html` };
   }
   return null;
 }
@@ -129,6 +221,7 @@ function decodeXmlEntities(text) {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&');
 }
 
@@ -175,27 +268,16 @@ function cleanCrossrefText(text) {
   return decodeXmlEntities(String(text || '').replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
 }
 
-// Read a Crossref /works/{doi} response into the fields used by the filename format.
-// DOI papers have no arXiv version, so `version` is empty.
-export function parseCrossrefWork(json) {
-  const work = json && json.message;
-  const title = cleanCrossrefText(work?.title?.[0]);
-  if (!title)
-    return null;
-  const subtitle = cleanCrossrefText(work.subtitle?.[0]);
-  const names = (work.author || [])
-    .map(author => cleanCrossrefText(author.name || [author.given, author.family].filter(Boolean).join(' ')))
-    .filter(Boolean);
+// Build the fields used by the filename format for a paper without an arXiv version.
+function makeArticleInfo({ title, names, firstAuthorFamilyName, year, month, day }) {
   const firstAuthor = names[0] || '';
-  const firstAuthorFamilyName = cleanCrossrefText(work.author?.[0]?.family) || firstAuthor.split(' ').pop();
-  const [year, month, day] = ((work.published || work.issued)?.['date-parts']?.[0] || [])
-    .map(part => String(part));
+  const familyName = firstAuthorFamilyName || firstAuthor.split(' ').pop();
   const pad = part => part ? part.padStart(2, '0') : '';
   return {
-    escapedTitle: subtitle ? `${title}: ${subtitle}` : title,
+    escapedTitle: title,
     firstAuthor,
-    firstAuthorFamilyName,
-    firstAuthorFamilyNameLowerCase: firstAuthorFamilyName.toLowerCase(),
+    firstAuthorFamilyName: familyName,
+    firstAuthorFamilyNameLowerCase: familyName.toLowerCase(),
     authors: names.join(', '),
     publishedYear: year || '',
     updatedYear: year || '',
@@ -207,6 +289,63 @@ export function parseCrossrefWork(json) {
     updatedDay: pad(day),
     version: '',
   };
+}
+
+// Read a Crossref /works/{doi} response into the fields used by the filename format.
+// DOI papers have no arXiv version, so `version` is empty.
+export function parseCrossrefWork(json) {
+  const work = json && json.message;
+  const title = cleanCrossrefText(work?.title?.[0]);
+  if (!title)
+    return null;
+  const subtitle = cleanCrossrefText(work.subtitle?.[0]);
+  const names = (work.author || [])
+    .map(author => cleanCrossrefText(author.name || [author.given, author.family].filter(Boolean).join(' ')))
+    .filter(Boolean);
+  const [year, month, day] = ((work.published || work.issued)?.['date-parts']?.[0] || [])
+    .map(part => String(part));
+  return makeArticleInfo({
+    title: subtitle ? `${title}: ${subtitle}` : title,
+    names,
+    firstAuthorFamilyName: cleanCrossrefText(work.author?.[0]?.family),
+    year, month, day,
+  });
+}
+
+// Read the Highwire `citation_*` meta tags of a paper's page (as used by Google Scholar)
+// into the fields used by the filename format. Service workers have no DOMParser, so
+// the tags are read with regular expressions.
+export function parseCitationMeta(html) {
+  const meta = new Map();
+  for (const [tag] of String(html || '').matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    const attributes = new Map();
+    for (const [, name, doubleQuoted, singleQuoted, unquoted] of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g))
+      attributes.set(name.toLowerCase(), doubleQuoted ?? singleQuoted ?? unquoted);
+    const name = (attributes.get('name') || '').toLowerCase();
+    if (!name.startsWith('citation_') || !attributes.has('content'))
+      continue;
+    const content = cleanCrossrefText(attributes.get('content'));
+    if (content)
+      meta.set(name, [...(meta.get(name) || []), content]);
+  }
+  const title = meta.get('citation_title')?.[0];
+  if (!title)
+    return null;
+  // Authors are given as "First Last" or "Last, First".
+  const authors = (meta.get('citation_author') || []).map(author => {
+    const [family, given] = author.split(/\s*,\s*/, 2);
+    return given ? { name: `${given} ${family}`, family } : { name: author };
+  });
+  const date = (meta.get('citation_publication_date') || meta.get('citation_date') || meta.get('citation_online_date') || [])[0] || '';
+  const [year, month, day] = date.split(/[\/-]/);
+  return makeArticleInfo({
+    title,
+    names: authors.map(author => author.name),
+    firstAuthorFamilyName: authors[0]?.family,
+    year: /^\d{4}$/.test(year || '') ? year : '',
+    month: /^\d{1,2}$/.test(month || '') ? month : '',
+    day: /^\d{1,2}$/.test(day || '') ? day : '',
+  });
 }
 
 // Without a version (DOI papers), drop "v${version}" and the separator before it, so
@@ -293,7 +432,7 @@ async function fetchTextWithTimeout(url, fetchImpl) {
   try {
     const response = await fetchImpl(url, { signal: controller.signal });
     if (!response.ok)
-      throw new Error(`HTTP ${response.status}`);
+      throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     return await response.text();
   } finally {
     clearTimeout(timer);
@@ -320,12 +459,34 @@ export async function buildFilenameAsync(id, fetchImpl = fetch, storage = chrome
   return formatWithUserOptions(id, articleInfo, storage);
 }
 
-export async function buildDoiFilenameAsync(doi, fetchImpl = fetch, storage = chrome.storage.sync) {
+// `id` is the paper id for ${paperid}; it defaults to the DOI.
+export async function buildDoiFilenameAsync(doi, fetchImpl = fetch, storage = chrome.storage.sync, id = doi) {
   const text = await fetchTextWithTimeout(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, fetchImpl);
   const articleInfo = parseCrossrefWork(JSON.parse(text));
   if (!articleInfo)
     throw new Error('No work found in Crossref API response');
-  return formatWithUserOptions(doi, articleInfo, storage);
+  return formatWithUserOptions(id, articleInfo, storage);
+}
+
+// Try each DOI the ACL Anthology paper may have, moving on only when Crossref does not
+// know one, so a slow or failing Crossref is not asked again.
+export async function buildAclFilenameAsync(aclId, fetchImpl = fetch, storage = chrome.storage.sync) {
+  const dois = getAclDois(aclId);
+  for (const [index, doi] of dois.entries()) {
+    try {
+      return await buildDoiFilenameAsync(doi, fetchImpl, storage, aclId);
+    } catch (error) {
+      if (error.status !== 404 || index === dois.length - 1)
+        throw error;
+    }
+  }
+}
+
+export async function buildCitationPageFilenameAsync(id, pageUrl, fetchImpl = fetch, storage = chrome.storage.sync) {
+  const articleInfo = parseCitationMeta(await fetchTextWithTimeout(pageUrl, fetchImpl));
+  if (!articleInfo)
+    throw new Error(`No citation metadata found in ${pageUrl}`);
+  return formatWithUserOptions(id, articleInfo, storage);
 }
 
 // Return how to look up this download's paper, or null to leave it alone.
@@ -333,6 +494,12 @@ function findPaperLookup(item) {
   const arxivId = getArxivIdFromDownload(item);
   if (arxivId)
     return { id: arxivId, buildFilename: () => buildFilenameAsync(arxivId) };
+  const aclId = getAclIdFromDownload(item);
+  if (aclId)
+    return { id: aclId, buildFilename: () => buildAclFilenameAsync(aclId) };
+  const pmlr = getPmlrPageFromDownload(item);
+  if (pmlr)
+    return { id: pmlr.id, buildFilename: () => buildCitationPageFilenameAsync(pmlr.id, pmlr.pageUrl) };
   const doi = getDoiFromDownload(item);
   if (doi)
     return { id: doi, buildFilename: () => buildDoiFilenameAsync(doi) };

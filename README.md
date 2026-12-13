@@ -145,7 +145,7 @@ For ArXiv PDF / abstract tabs:
 
 We do not gather your personal data. If in doubt, please refer to the source code.
 
-On Chrome and Edge, when a PDF named after its DOI is downloaded (e.g., from the ACM Digital Library), the extension sends that DOI to the [Crossref API](https://api.crossref.org) to look up the paper's title and authors for the filename. No other data is sent.
+On Chrome and Edge, when a PDF named after its DOI is downloaded (e.g., from the ACM Digital Library, bioRxiv or medRxiv), or an ACL Anthology PDF named after its Anthology ID, the extension sends that paper's DOI to the [Crossref API](https://api.crossref.org) to look up the paper's title and authors for the filename. For a PMLR PDF, it loads the paper's page on [proceedings.mlr.press](https://proceedings.mlr.press) for the same purpose. No other data is sent.
 
 ### Chrome / Edge Permissions
 
