@@ -270,23 +270,23 @@ cd tests/end-to-end-test
 docker compose up -d
 ```
 
-Then run the tests:
-
-```sh
-docker exec -t end-to-end-test-selenium-tests-1 \
-    python "/app/tests/end-to-end-test/test_navigation.py"
-```
-
-By default, the Selenium navigation test runs only cases marked with `selenium_focus: True` in [tests/testcases/testcases.yaml](tests/testcases/testcases.yaml). Mark the newly added or currently relevant cases instead of commenting out existing cases. If no focused cases exist, the command exits successfully with a warning that no tests were run. The Jest navigation test always runs every case, regardless of this marker.
-
-Run the complete Selenium navigation suite with:
+Run the complete Selenium navigation suite with `E2E_FULL=1`:
 
 ```sh
 docker exec -t -e E2E_FULL=1 end-to-end-test-selenium-tests-1 \
     python "/app/tests/end-to-end-test/test_navigation.py"
 ```
 
-CI always sets `E2E_FULL=1`. When testing specific browsers locally, you can temporarily modify the `for browser in [...]` list in [test_navigation.py](tests/end-to-end-test/test_navigation.py).
+For a focused local run, temporarily add `selenium_focus: True` to the relevant cases in [tests/testcases/testcases.yaml](tests/testcases/testcases.yaml) and remove the markers before committing. Run without `E2E_FULL=1`:
+
+```sh
+docker exec -t end-to-end-test-selenium-tests-1 \
+    python "/app/tests/end-to-end-test/test_navigation.py"
+```
+
+If there are no focus markers, this command warns and exits successfully without running tests. The GitHub Actions Selenium workflow always sets `E2E_FULL=1`. The Jest navigation test always runs every case.
+
+When testing specific browsers locally, you can temporarily modify the `for browser in [...]` list in [test_navigation.py](tests/end-to-end-test/test_navigation.py).
 
 > If the test logs stuck at launching the webdriver, you may need to restart the containers.
 
