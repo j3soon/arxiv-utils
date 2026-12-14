@@ -40,6 +40,25 @@ const abstractHtml = `<!doctype html>
 </body>
 </html>`;
 
+// The abstract page as arXiv serves it, with citation meta tags and a submission history
+// (the shown version is the one that is not a link). Its metadata differs from
+// articleXml, so tests can tell which source the extension used.
+const pageFilename = 'Paper From The Page, Ada Lovelace et al., 2024, v3.pdf';
+const abstractHtmlWithCitationMeta = abstractHtml
+  .replace('</head>', `
+  <meta name="citation_title" content="Paper From The Page" />
+  <meta name="citation_author" content="Lovelace, Ada" />
+  <meta name="citation_author" content="Turing, Alan" />
+  <meta name="citation_date" content="2024/03/05" />
+  <meta name="citation_online_date" content="2024/06/07" />
+</head>`)
+  .replace('<blockquote class="abstract">', `<div class="submission-history"><h2>Submission history</h2>
+      <strong><a href="/abs/${paperId}v1">[v1]</a></strong> Tue, 5 Mar 2024 10:00:00 UTC<br/>
+      <strong><a href="/abs/${paperId}v2">[v2]</a></strong> Wed, 6 Mar 2024 10:00:00 UTC<br/>
+      <strong>[v3]</strong> Fri, 7 Jun 2024 10:00:00 UTC<br/>
+    </div>
+      <blockquote class="abstract">`);
+
 const articleXml = `<feed><entry>
   <title>Sample Paper: A Test</title>
   <author><name>Jane Doe</name></author>
@@ -83,4 +102,4 @@ const test = base.extend({
   },
 });
 
-module.exports = { test, paperId, abstractUrl, pdfUrl, ar5ivUrl, abstractHtml, articleXml };
+module.exports = { test, paperId, abstractUrl, pdfUrl, ar5ivUrl, abstractHtml, abstractHtmlWithCitationMeta, pageFilename, articleXml };

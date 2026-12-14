@@ -26,11 +26,20 @@
 const LOG_PREFIX = "[arXiv-utils]";
 const DEFAULT_FILENAME_FORMAT = '${title}, ${firstAuthor} et al., ${publishedYear}, v${version}.pdf';
 const DEFAULT_FILENAME_REPLACEMENT_RULES = '[]';
-const API_TIMEOUT_MS = 8000;
+// Chrome gives up on a listener that has not answered after about 15 seconds and keeps
+// the original name, so all lookups for one download must finish well before that.
+// The arXiv API often takes 5-10 seconds, so arXiv papers are first read from their
+// abstract page, which is served quickly; the API is only the fallback.
+const ARXIV_PAGE_TIMEOUT_MS = 4000;
+const API_TIMEOUT_MS = 9000;
 
 // New-style arXiv ids (0704.0001 onwards), optionally with a version and .pdf suffix.
 const ARXIV_FILENAME_REGEXP = /^(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?$/i;
 const ARXIV_URL_REGEXP = /^https?:\/\/(?:export\.|browse\.|www\.)?arxiv\.org\/pdf\//i;
+// Old-style arXiv ids (e.g., hep-th/9901001v1) in a PDF URL's path. arXiv names these
+// PDFs after the number only (9901001v1.pdf), so the archive is taken from the URL.
+const ARXIV_OLD_ID_PATH_REGEXP = /^\/pdf\/([a-z-]+(?:\.[a-z]{2})?)\/(\d{7})(?:v\d+)?(?:\.pdf)?\/?$/i;
+const ARXIV_OLD_FILENAME_REGEXP = /^(\d{7}(?:v\d+)?)(?:\.pdf)?$/i;
 
 // A DOI at the end of a URL's path, e.g. https://dl.acm.org/doi/pdf/10.1145/3292500.3330701.
 // It is matched against the pathname only, so a DOI in a query parameter is ignored.
@@ -107,7 +116,23 @@ export function getArxivIdFromDownload(item) {
   if (!fromBlob && !fromArxiv)
     return null;
   const match = basename(item.filename).match(ARXIV_FILENAME_REGEXP);
-  return match ? match[1] : null;
+  if (match)
+    return match[1];
+  if (!fromArxiv)
+    return null;
+  const oldId = getUrlPath(url).match(ARXIV_OLD_ID_PATH_REGEXP);
+  const oldFilename = basename(item.filename).match(ARXIV_OLD_FILENAME_REGEXP);
+  if (oldId && oldFilename && oldFilename[1].startsWith(oldId[2]))
+    return `${oldId[1]}/${oldFilename[1]}`;
+  return null;
+}
+
+function getUrlPath(url) {
+  try {
+    return new URL(url).pathname;
+  } catch (error) {
+    return '';
+  }
 }
 
 function getDoiFromUrl(url) {
@@ -313,9 +338,9 @@ export function parseCrossrefWork(json) {
 }
 
 // Read the Highwire `citation_*` meta tags of a paper's page (as used by Google Scholar)
-// into the fields used by the filename format. Service workers have no DOMParser, so
-// the tags are read with regular expressions.
-export function parseCitationMeta(html) {
+// into a map from tag name to contents. Service workers have no DOMParser, so the
+// tags are read with regular expressions.
+function readCitationMeta(html) {
   const meta = new Map();
   for (const [tag] of String(html || '').matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
     const attributes = new Map();
@@ -328,24 +353,77 @@ export function parseCitationMeta(html) {
     if (content)
       meta.set(name, [...(meta.get(name) || []), content]);
   }
-  const title = meta.get('citation_title')?.[0];
-  if (!title)
-    return null;
-  // Authors are given as "First Last" or "Last, First".
-  const authors = (meta.get('citation_author') || []).map(author => {
+  return meta;
+}
+
+// Authors are given as "First Last" or "Last, First".
+function readCitationAuthors(meta) {
+  return (meta.get('citation_author') || []).map(author => {
     const [family, given] = author.split(/\s*,\s*/, 2);
     return given ? { name: `${given} ${family}`, family } : { name: author };
   });
-  const date = (meta.get('citation_publication_date') || meta.get('citation_date') || meta.get('citation_online_date') || [])[0] || '';
-  const [year, month, day] = date.split(/[\/-]/);
+}
+
+// Split a date such as "2023/07/03", "2023-07" or "2023" into its parts.
+function splitCitationDate(date) {
+  const [year, month, day] = String(date || '').split(/[\/-]/);
+  return {
+    year: /^\d{4}$/.test(year || '') ? year : '',
+    month: /^\d{1,2}$/.test(month || '') ? month : '',
+    day: /^\d{1,2}$/.test(day || '') ? day : '',
+  };
+}
+
+// Read a paper page's citation meta tags into the fields used by the filename format.
+export function parseCitationMeta(html) {
+  const meta = readCitationMeta(html);
+  const title = meta.get('citation_title')?.[0];
+  if (!title)
+    return null;
+  const authors = readCitationAuthors(meta);
+  const date = (meta.get('citation_publication_date') || meta.get('citation_date') || meta.get('citation_online_date') || [])[0];
   return makeArticleInfo({
     title,
     names: authors.map(author => author.name),
     firstAuthorFamilyName: authors[0]?.family,
-    year: /^\d{4}$/.test(year || '') ? year : '',
-    month: /^\d{1,2}$/.test(month || '') ? month : '',
-    day: /^\d{1,2}$/.test(day || '') ? day : '',
+    ...splitCitationDate(date),
   });
+}
+
+// Read an arXiv abstract page (https://arxiv.org/abs/<id>) into the same fields as
+// parseArticleInfo gives for the arXiv API: `citation_date` is the first version's date,
+// `citation_online_date` the shown version's date, and the shown version is the only
+// one in the submission history that is not a link. As in content.js, the first
+// author's family name is the last word of the name.
+export function parseArxivAbsPage(html) {
+  const meta = readCitationMeta(html);
+  const title = meta.get('citation_title')?.[0];
+  const published = splitCitationDate(meta.get('citation_date')?.[0]);
+  const online = splitCitationDate(meta.get('citation_online_date')?.[0]);
+  const updated = online.year ? online : published;
+  const version = String(html || '').match(/<strong>\s*\[v(\d+)\]\s*<\/strong>/i)?.[1];
+  if (!title || !published.year || !version)
+    return null;
+  const names = readCitationAuthors(meta).map(author => author.name);
+  const firstAuthor = names[0] || '';
+  const firstAuthorFamilyName = firstAuthor.split(' ').pop();
+  const pad = part => part ? part.padStart(2, '0') : '';
+  return {
+    escapedTitle: title,
+    firstAuthor,
+    firstAuthorFamilyName,
+    firstAuthorFamilyNameLowerCase: firstAuthorFamilyName.toLowerCase(),
+    authors: names.join(', '),
+    publishedYear: published.year,
+    updatedYear: updated.year,
+    publishedYear2Digits: published.year.slice(-2),
+    updatedYear2Digits: updated.year.slice(-2),
+    publishedMonth: pad(published.month),
+    updatedMonth: pad(updated.month),
+    publishedDay: pad(published.day),
+    updatedDay: pad(updated.day),
+    version,
+  };
 }
 
 // Without a version (DOI papers), drop "v${version}" and the separator before it, so
@@ -426,9 +504,9 @@ function applyFilenameReplacementRules(fileName, rules) {
   return (base || 'download') + suffix;
 }
 
-async function fetchTextWithTimeout(url, fetchImpl) {
+async function fetchTextWithTimeout(url, fetchImpl, timeoutMs = API_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(url, { signal: controller.signal });
     if (!response.ok)
@@ -451,12 +529,25 @@ async function formatWithUserOptions(id, articleInfo, storage) {
   );
 }
 
-export async function buildFilenameAsync(id, fetchImpl = fetch, storage = chrome.storage.sync) {
+async function fetchArxivArticleInfoAsync(id, fetchImpl) {
+  try {
+    const html = await fetchTextWithTimeout(`https://arxiv.org/abs/${id}`, fetchImpl, ARXIV_PAGE_TIMEOUT_MS);
+    const articleInfo = parseArxivAbsPage(html);
+    if (articleInfo)
+      return articleInfo;
+    console.warn(LOG_PREFIX, `No citation metadata on the arXiv page of ${id}, trying the arXiv API.`);
+  } catch (error) {
+    console.warn(LOG_PREFIX, `Could not read the arXiv page of ${id}, trying the arXiv API.`, error);
+  }
   const xml = await fetchTextWithTimeout(`https://export.arxiv.org/api/query?id_list=${id}`, fetchImpl);
   const articleInfo = parseArticleInfo(xml);
   if (!articleInfo)
     throw new Error('No article found in arXiv API response');
-  return formatWithUserOptions(id, articleInfo, storage);
+  return articleInfo;
+}
+
+export async function buildFilenameAsync(id, fetchImpl = fetch, storage = chrome.storage.sync) {
+  return formatWithUserOptions(id, await fetchArxivArticleInfoAsync(id, fetchImpl), storage);
 }
 
 // `id` is the paper id for ${paperid}; it defaults to the DOI.
@@ -508,15 +599,14 @@ function findPaperLookup(item) {
 
 // Listener for chrome.downloads.onDeterminingFilename.
 export function onDeterminingFilename(item, suggest) {
-  // Keep the name this extension chose for its own "Direct Download" link.
+  // Keep the name this extension chose for its own "Direct Download" link. A Direct
+  // Download without a name (its article info was unavailable) is looked up below.
   if (item.byExtensionId === chrome.runtime.id) {
     const ownFilename = takeOwnDownloadFilename(item.url);
     if (ownFilename) {
       suggest({ filename: ownFilename, conflictAction: 'uniquify' });
       return;
     }
-    suggest();
-    return;
   }
   const lookup = findPaperLookup(item);
   if (!lookup) {

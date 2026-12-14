@@ -1,5 +1,5 @@
 const { expect } = require('@playwright/test');
-const { test, paperId, abstractUrl, pdfUrl, ar5ivUrl, articleXml } = require('./fixtures');
+const { test, paperId, abstractUrl, pdfUrl, ar5ivUrl, articleXml, abstractHtmlWithCitationMeta, pageFilename } = require('./fixtures');
 
 async function openAbstract(context) {
   const page = await context.newPage();
@@ -89,6 +89,71 @@ test('both download links request the same PDF and default filename', async ({ e
     { url: `${pdfUrl}.pdf`, filename: 'Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf', saveAs: false },
     { url: `${pdfUrl}.pdf`, filename: 'Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf', saveAs: false },
   ]);
+});
+
+// The arXiv API often takes 5-10 seconds or fails; the abstract page has the metadata.
+test('uses the abstract page metadata without waiting for the arXiv API', async ({ extension }) => {
+  const { context, worker } = extension;
+  const apiRequests = [];
+  // Registered after the fixture's routes, so these take precedence. The API never answers.
+  await context.route('https://export.arxiv.org/api/query**', route => { apiRequests.push(route.request().url()); });
+  await context.route('https://arxiv.org/abs/**', route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: abstractHtmlWithCitationMeta }));
+  await worker.evaluate(() => {
+    globalThis.testDownloads = [];
+    chrome.downloads.download = async options => globalThis.testDownloads.push(options);
+  });
+  const page = await context.newPage();
+  await page.goto(abstractUrl);
+  await expect(page).toHaveTitle('Paper From The Page | Abstract');
+  await page.locator('#arxiv-utils-direct-download-a').click();
+  await expect.poll(() => worker.evaluate(() => globalThis.testDownloads.length)).toBe(1);
+  expect(await worker.evaluate(() => globalThis.testDownloads[0].filename)).toBe(pageFilename);
+  expect(apiRequests).toEqual([]);
+});
+
+test('Direct Download works when no article info can be found', async ({ extension }) => {
+  const { context, worker } = extension;
+  await context.route('https://export.arxiv.org/api/query**', route => route.fulfill({ status: 503, body: 'Service Unavailable' }));
+  await worker.evaluate(() => {
+    globalThis.testDownloads = [];
+    chrome.downloads.download = async options => globalThis.testDownloads.push(options);
+  });
+  const page = await context.newPage();
+  await page.goto(abstractUrl);
+  await page.locator('#arxiv-utils-direct-download-a').click();
+  await expect.poll(() => worker.evaluate(() => globalThis.testDownloads.length)).toBe(1);
+  // Without a filename, the download renamer names the PDF.
+  expect(await worker.evaluate(() => globalThis.testDownloads[0])).toEqual({ url: `${pdfUrl}.pdf`, saveAs: false });
+});
+
+// The background script injects content scripts into open arXiv tabs when it starts,
+// which can reach a page where the manifest's content script already runs.
+test('runs the content script once when it is injected again', async ({ extension }) => {
+  const { context, worker } = extension;
+  const page = await context.newPage();
+  const runs = [];
+  page.on('console', message => {
+    if (message.text().includes('Extension initialized.'))
+      runs.push(message.text());
+  });
+  await page.goto(abstractUrl);
+  await expect(page).toHaveTitle('Sample Paper: A Test | Abstract');
+  await expect(page.locator('#arxiv-utils-direct-download-a')).toHaveAttribute('href', '#');
+  await expect.poll(() => worker.evaluate(() => chrome.storage.session.get('contentScriptsInjected')))
+    .toEqual({ contentScriptsInjected: true });
+  await worker.evaluate(async url => {
+    const [tab] = await chrome.tabs.query({ url });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+  }, abstractUrl);
+  await worker.evaluate(() => {
+    globalThis.testDownloads = [];
+    chrome.downloads.download = async options => globalThis.testDownloads.push(options);
+  });
+  // The link keeps its click handler right after the injection.
+  await page.locator('#arxiv-utils-direct-download-a').click();
+  await expect.poll(() => worker.evaluate(() => globalThis.testDownloads.length)).toBe(1);
+  expect(runs).toHaveLength(1);
 });
 
 test('removes characters that are invalid in download filenames', async ({ extension }) => {

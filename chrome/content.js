@@ -11,9 +11,12 @@ var ID_REGEXP_REPLACE = [
   [/^.*:\/\/ar5iv\.labs\.arxiv\.org\/html\/(\S*?)\/*(\?.*?)?(\#.*?)?$/, "$1", "HTML5"],
 ];
 // Store new title for onMessage to deal with Chrome PDF viewer bug.
-var newTitle = undefined;
+// Declared without a value, so a repeated injection keeps the current one.
+var newTitle;
 // Define onMessage countdown for Chrome PDF viewer bug.
-var messageCallbackCountdown = 3;
+var messageCallbackCountdown;
+if (messageCallbackCountdown === undefined)
+  messageCallbackCountdown = 3;
 // All console logs should start with this prefix.
 var LOG_PREFIX = "[arXiv-utils]";
 // Element IDs for injected links
@@ -40,6 +43,50 @@ function getPageType(url) {
   }
   return null;
 }
+// On abstract pages, read the article info from the page's own citation meta tags, which
+// needs no request, instead of waiting for the arXiv API (which often takes 5-10 seconds
+// or fails). The fields match the API's: `citation_date` is the first version's date,
+// `citation_online_date` the shown version's, and the shown version is the one in the
+// submission history that is not a link. Returns undefined if the page lacks any of them.
+function getArticleInfoFromPage(pageType) {
+  const metaContents = (name) => [...document.querySelectorAll(`meta[name="${name}"]`)]
+    .map((el) => el.content.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const title = metaContents("citation_title")[0];
+  const dateRegexp = /^(\d{4})\/(\d{2})\/(\d{2})$/;
+  const publishedMatch = (metaContents("citation_date")[0] || "").match(dateRegexp);
+  const updatedMatch = (metaContents("citation_online_date")[0] || "").match(dateRegexp) || publishedMatch;
+  const versionEl = [...document.querySelectorAll(".submission-history strong")]
+    .find((el) => !el.querySelector("a") && /^\[v\d+\]$/.test(el.textContent.trim()));
+  if (!title || !publishedMatch || !versionEl)
+    return;
+  // Authors are given as "Last, First".
+  const names = metaContents("citation_author").map((author) => {
+    const commaIndex = author.indexOf(",");
+    return commaIndex === -1 ? author : `${author.slice(commaIndex + 1).trim()} ${author.slice(0, commaIndex).trim()}`;
+  });
+  const firstAuthor = names[0] || "";
+  const firstAuthorFamilyName = firstAuthor.split(" ").pop();
+  const [, publishedYear, publishedMonth, publishedDay] = publishedMatch;
+  const [, updatedYear, updatedMonth, updatedDay] = updatedMatch;
+  console.log(LOG_PREFIX, "Read article info from the abstract page.");
+  return {
+    escapedTitle: title,
+    newTitle: `${title} | ${pageType}`,
+    firstAuthor,
+    firstAuthorFamilyName,
+    firstAuthorFamilyNameLowerCase: firstAuthorFamilyName.toLowerCase(),
+    authors: names.join(", "),
+    publishedYear,
+    updatedYear,
+    publishedYear2Digits: publishedYear.slice(-2),
+    updatedYear2Digits: updatedYear.slice(-2),
+    publishedMonth,
+    updatedMonth,
+    publishedDay,
+    updatedDay,
+    version: versionEl.textContent.trim().slice(2, -1),
+  };
+}
 // Get article information through arXiv API asynchronously.
 // Ref: https://info.arxiv.org/help/api/user-manual.html#31-calling-the-api
 async function getArticleInfoAsync(id, pageType) {
@@ -56,6 +103,10 @@ async function getArticleInfoAsync(id, pageType) {
   const xmlDoc = result.data;
   const parsedXML = new DOMParser().parseFromString(xmlDoc, "text/xml");
   const entry = parsedXML.getElementsByTagName("entry")[0];
+  if (!entry) {
+    console.error(LOG_PREFIX, "Error: ArXiv API response has no entry.");
+    return;
+  }
   // title[0] is query string, title[1] is paper name.
   const title = entry.getElementsByTagName("title")[0].textContent;
   // Long titles will be split into multiple lines, with all lines except the first one starting with two spaces.
@@ -237,8 +288,8 @@ function addCustomLinksAsync(id) {
   console.log(LOG_PREFIX, "Added extra services links.")
 }
 
-async function enableDirectDownload(id, articleInfo) {
-  // Add direct download link.
+// Return the Direct Download filename and save-as option for the article.
+async function getDirectDownloadOptionsAsync(id, articleInfo) {
   const result = await chrome.storage.sync.get({
     'filename_format': DEFAULT_FILENAME_FORMAT,
     'filename_replacement_rules': DEFAULT_FILENAME_REPLACEMENT_RULES,
@@ -249,17 +300,27 @@ async function enableDirectDownload(id, articleInfo) {
     formatFileName(result.filename_format, id, articleInfo),
     filenameReplacementRules
   );
+  return { fileName, saveAs: result.download_save_as };
+}
+
+// Make the Direct Download links work right away. `optionsPromise` resolves to the
+// result of getDirectDownloadOptionsAsync once the article info is known, or to
+// undefined if it could not be found.
+function enableDirectDownload(id, optionsPromise) {
   const directURL = `https://arxiv.org/pdf/${id}.pdf`;
   for (const downloadA of [DIRECT_DOWNLOAD_A_ID, MOBILE_DIRECT_DOWNLOAD_A_ID].map(id => document.getElementById(id)).filter(Boolean)) {
-    downloadA.addEventListener('click', function (e) {
+    downloadA.addEventListener('click', async function (e) {
+      e.preventDefault();
+      // The link works before the article info arrives: wait for the filename. Without
+      // one, the background script names the download itself.
+      const options = await optionsPromise;
       chrome.runtime.sendMessage({
         type: 'downloadFile',
         url: directURL,
-        filename: fileName,
-        saveAs: result.download_save_as,
+        filename: options?.fileName,
+        saveAs: options?.saveAs ?? false,
       });
-      e.preventDefault();
-      console.log(LOG_PREFIX, `Sending download message to download: ${fileName} from ${directURL}.`)
+      console.log(LOG_PREFIX, `Sending download message to download: ${options?.fileName} from ${directURL}.`)
     });
     downloadA.href = "#";
   }
@@ -300,18 +361,40 @@ async function mainAsync() {
     console.error(LOG_PREFIX, "Error: Failed to get paper ID, aborted.");
     return;
   }
-  if (pageType === "Abstract")
+  let resolveDownloadOptions = () => {};
+  if (pageType === "Abstract") {
     addCustomLinksAsync(id);
-  const articleInfo = await getArticleInfoAsync(id, pageType);
+    enableDirectDownload(id, new Promise(resolve => { resolveDownloadOptions = resolve; }));
+  }
+  const articleInfo = (pageType === "Abstract" && getArticleInfoFromPage(pageType))
+    || await getArticleInfoAsync(id, pageType).catch(error => {
+      console.error(LOG_PREFIX, "Error: Failed to read the arXiv API response.", error);
+    });
+  if (!articleInfo) {
+    console.error(LOG_PREFIX, "Error: Failed to get article info, aborted.");
+    resolveDownloadOptions(undefined);
+    return;
+  }
   document.title = articleInfo.newTitle;
   console.log(LOG_PREFIX, `Set document title to: ${articleInfo.newTitle}.`);
   if (pageType === "Abstract")
-    await enableDirectDownload(id, articleInfo);
+    resolveDownloadOptions(await getDirectDownloadOptionsAsync(id, articleInfo).catch(error => {
+      console.error(LOG_PREFIX, "Error: Failed to build the download filename.", error);
+    }));
   // Store new title for onMessage.
   newTitle = articleInfo.newTitle
 }
 
-// Execute main logic.
-mainAsync();
-// Listen for title-change messages from the background script.
-chrome.runtime.onMessage.addListener(onMessageAsync);
+// The background script injects this script into open arXiv tabs when the extension
+// starts, which can reach a page where it already runs. Run the main logic only once
+// per page; otherwise the Direct Download link is rebuilt without its click handler
+// until the article info arrives again.
+if (!globalThis.arxivUtilsContentScriptStarted) {
+  globalThis.arxivUtilsContentScriptStarted = true;
+  // Execute main logic.
+  mainAsync();
+  // Listen for title-change messages from the background script.
+  chrome.runtime.onMessage.addListener(onMessageAsync);
+} else {
+  console.log(LOG_PREFIX, "Already running in this page, skipped.");
+}

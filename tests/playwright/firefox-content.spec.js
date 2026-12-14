@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
-const { abstractUrl, pdfUrl, abstractHtml, articleXml } = require('./fixtures');
+const { abstractUrl, pdfUrl, abstractHtml, abstractHtmlWithCitationMeta, pageFilename, articleXml } = require('./fixtures');
 
 async function openFirefoxAbstract(page, {
   html = abstractHtml,
@@ -52,7 +52,8 @@ async function openFirefoxAbstract(page, {
   await page.addScriptTag({ type: 'module', url: 'https://extension.test/background.js' });
   await page.waitForFunction(() => typeof window.downloadMessage === 'function');
   await page.addScriptTag({ path: path.resolve(__dirname, '../../firefox/content.js') });
-  await expect(page).toHaveTitle(`${title} | Abstract`);
+  if (title)
+    await expect(page).toHaveTitle(`${title} | Abstract`);
   await expect(page.locator('#arxiv-utils-mobile-direct-download-a')).toHaveAttribute('href', '#');
 }
 
@@ -66,6 +67,22 @@ test('Firefox content script adds working mobile and lower download links', asyn
   expect(await page.evaluate(() => window.testDownloads)).toEqual([
     { url: `${pdfUrl}.pdf`, filename: 'Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf', saveAs: false },
     { url: `${pdfUrl}.pdf`, filename: 'Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf', saveAs: false },
+  ]);
+});
+
+test('Firefox uses the abstract page metadata instead of the API', async ({ page }) => {
+  await openFirefoxAbstract(page, { html: abstractHtmlWithCitationMeta, title: 'Paper From The Page' });
+  await page.locator('#arxiv-utils-direct-download-a').click();
+  expect(await page.evaluate(() => window.testDownloads)).toEqual([
+    { url: `${pdfUrl}.pdf`, filename: pageFilename, saveAs: false },
+  ]);
+});
+
+test('Firefox Direct Download works when no article info can be found', async ({ page }) => {
+  await openFirefoxAbstract(page, { xml: '<feed></feed>', title: null });
+  await page.locator('#arxiv-utils-direct-download-a').click();
+  await expect.poll(() => page.evaluate(() => window.testDownloads)).toEqual([
+    { url: `${pdfUrl}.pdf`, filename: '2501.00001.pdf', saveAs: false },
   ]);
 });
 

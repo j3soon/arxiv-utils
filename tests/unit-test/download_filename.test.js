@@ -55,13 +55,13 @@ test.each(['chrome', 'firefox'])(
     });
 
     vm.runInContext(source, context);
-    await context.enableDirectDownload('2609.12345', {
+    context.enableDirectDownload('2609.12345', context.getDirectDownloadOptionsAsync('2609.12345', {
       escapedTitle: 'A.B',
       firstAuthor: 'Smith',
       publishedYear: '2026',
       version: '1',
-    });
-    clickHandler({ preventDefault: () => {} });
+    }));
+    await clickHandler({ preventDefault: () => {} });
 
     expect(downloadMessage.filename).toBe('A_B, Smith et al_, 2026, v1.pdf');
   }

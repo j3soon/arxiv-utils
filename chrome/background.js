@@ -88,13 +88,15 @@ function onMessage(message, sender, sendResponse) {
   // Handle download requests
   if (message.type === 'downloadFile') {
     // Our onDeterminingFilename listener re-applies this name, because Chrome may
-    // ignore the `filename` option while such a listener is registered.
-    const forgetOwnDownload = rememberOwnDownload(message.url, message.filename);
-    chrome.downloads.download({
-      url: message.url,
-      filename: message.filename,
-      saveAs: !!message.saveAs,
-    }).then(() => {
+    // ignore the `filename` option while such a listener is registered. Without a
+    // filename (the article info was unavailable), that listener names the PDF itself.
+    const options = { url: message.url, saveAs: !!message.saveAs };
+    let forgetOwnDownload = () => {};
+    if (message.filename) {
+      forgetOwnDownload = rememberOwnDownload(message.url, message.filename);
+      options.filename = message.filename;
+    }
+    chrome.downloads.download(options).then(() => {
       console.log(LOG_PREFIX, `Downloading file: ${message.filename} from ${message.url}.`)
     }).catch(error => {
       // The download never started, so the listener will not consume the queued name.
@@ -139,6 +141,18 @@ async function injectContentScriptsAsync() {
   }
 }
 
+// Inject content scripts once per extension session (install, update, reload or
+// re-enable). The service worker restarts every time it wakes from idle; injecting on
+// each restart would rerun the content script in every open arXiv tab, rebuilding its
+// Direct Download link and querying the arXiv API again each time.
+async function injectContentScriptsOnceAsync() {
+  const { contentScriptsInjected } = await chrome.storage.session.get('contentScriptsInjected');
+  if (contentScriptsInjected)
+    return;
+  await chrome.storage.session.set({ contentScriptsInjected: true });
+  await injectContentScriptsAsync();
+}
+
 // Update browser action state upon start (e.g., installation, enable).
 chrome.tabs.query({}, function(tabs) {
   if (!tabs) return;
@@ -160,4 +174,4 @@ chrome.downloads.onDeterminingFilename.addListener(onDeterminingFilename);
 
 // Listen to on extension install event.
 chrome.runtime.onInstalled.addListener(onInstalled);
-injectContentScriptsAsync();
+injectContentScriptsOnceAsync();
