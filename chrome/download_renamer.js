@@ -20,6 +20,10 @@
 // - PMLR PDFs are looked up in the citation metadata of the paper's page, which, like
 //   the APIs above, allows cross-origin requests without a host permission.
 //
+// Any other PDF (e.g., from NeurIPS, OpenReview or CVF) is looked up in the citation
+// metadata of its paper's page when the user has granted the optional permission for
+// all sites; see buildVenueFilenameAsync.
+//
 // The filename helpers below mirror the ones in content.js (which is a classic
 // content script and cannot be imported from this module).
 
@@ -341,15 +345,24 @@ export function parseCrossrefWork(json) {
 // into a map from tag name to contents. Service workers have no DOMParser, so the
 // tags are read with regular expressions.
 function readCitationMeta(html) {
-  const meta = new Map();
+  const pairs = [];
   for (const [tag] of String(html || '').matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
     const attributes = new Map();
     for (const [, name, doubleQuoted, singleQuoted, unquoted] of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g))
       attributes.set(name.toLowerCase(), doubleQuoted ?? singleQuoted ?? unquoted);
-    const name = (attributes.get('name') || '').toLowerCase();
-    if (!name.startsWith('citation_') || !attributes.has('content'))
+    pairs.push([attributes.get('name'), attributes.get('content')]);
+  }
+  return citationMetaFromPairs(pairs);
+}
+
+// Collect [name, content] pairs of meta tags into a map from citation tag name to contents.
+function citationMetaFromPairs(pairs) {
+  const meta = new Map();
+  for (const [rawName, rawContent] of pairs) {
+    const name = String(rawName || '').toLowerCase();
+    if (!name.startsWith('citation_') || typeof rawContent !== 'string')
       continue;
-    const content = cleanCrossrefText(attributes.get('content'));
+    const content = cleanCrossrefText(rawContent);
     if (content)
       meta.set(name, [...(meta.get(name) || []), content]);
   }
@@ -376,7 +389,10 @@ function splitCitationDate(date) {
 
 // Read a paper page's citation meta tags into the fields used by the filename format.
 export function parseCitationMeta(html) {
-  const meta = readCitationMeta(html);
+  return citationMetaToArticleInfo(readCitationMeta(html));
+}
+
+function citationMetaToArticleInfo(meta) {
   const title = meta.get('citation_title')?.[0];
   if (!title)
     return null;
@@ -504,11 +520,11 @@ function applyFilenameReplacementRules(fileName, rules) {
   return (base || 'download') + suffix;
 }
 
-async function fetchTextWithTimeout(url, fetchImpl, timeoutMs = API_TIMEOUT_MS) {
+async function fetchTextWithTimeout(url, fetchImpl, timeoutMs = API_TIMEOUT_MS, init = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url, { signal: controller.signal });
+    const response = await fetchImpl(url, { ...init, signal: controller.signal });
     if (!response.ok)
       throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     return await response.text();
@@ -580,6 +596,206 @@ export async function buildCitationPageFilenameAsync(id, pageUrl, fetchImpl = fe
   return formatWithUserOptions(id, articleInfo, storage);
 }
 
+// Papers from other venues (NeurIPS, OpenReview, CVF, IJCAI, JMLR, USENIX, AAAI and
+// other Open Journal Systems sites, ...). Their pages describe the paper with the same
+// citation meta tags as PMLR, but do not allow cross-origin requests, so this needs the
+// optional permission for all sites, which the user grants on the options page.
+// The paper's page is found
+// - from the PDF's URL, for sites whose PDF and page URLs follow a known pattern;
+// - otherwise in the page the PDF was opened from (the download's referrer) or in an
+//   open tab of the same site, taken only if its citation_pdf_url is this PDF.
+// A page that is open in a tab is read from the tab, which also works on sites that
+// challenge automated requests (e.g., OpenReview); other pages are fetched.
+// A `blob:` download (e.g., from the Google Scholar PDF Reader) is traced back to the
+// open tab whose URL ends with the downloaded file's name.
+export const ALL_SITES_ORIGINS = ['http://*/*', 'https://*/*'];
+const VENUE_LOOKUP_TIMEOUT_MS = 10000;
+const VENUE_PAGE_TIMEOUT_MS = 5000;
+const MAX_SAME_SITE_TABS = 3;
+
+// Each rule returns the URL of the page of the paper whose PDF is at `url`, or null.
+const PAPER_PAGE_RULES = [
+  // NeurIPS: .../paper_files/paper/2023/file/<hash>-Paper-Conference.pdf has its page at
+  // .../paper_files/paper/2023/hash/<hash>-Abstract-Conference.html. The hash alone is
+  // not unique across years. Supplements (<hash>-Supplemental-Conference.pdf) do not match.
+  url => {
+    if (!/^(?:proceedings\.neurips\.cc|papers\.(?:nips|neurips)\.cc)$/i.test(url.hostname))
+      return null;
+    const match = url.pathname.match(/^(.*)\/file\/([0-9a-f]{32})-Paper((?:-\w+)*)\.pdf$/i);
+    return match && `${url.origin}${match[1]}/hash/${match[2]}-Abstract${match[3]}.html`;
+  },
+  // OpenReview: /pdf?id=<id> has its page at /forum?id=<id>.
+  url => {
+    const id = url.searchParams.get('id');
+    if (!/^(?:www\.)?openreview\.net$/i.test(url.hostname) || url.pathname !== '/pdf' || !id)
+      return null;
+    return `${url.origin}/forum?id=${encodeURIComponent(id)}`;
+  },
+  // CVF: /content/ICCV2023/papers/<name>_paper.pdf has its page at
+  // /content/ICCV2023/html/<name>_paper.html (likewise /content_cvpr_2016/... and
+  // workshops). Supplements are under /supplemental/ and do not match.
+  url => {
+    if (!/^openaccess\.thecvf\.com$/i.test(url.hostname))
+      return null;
+    const match = url.pathname.match(/^(\/content.*?)\/papers\/([^/]+_paper)\.pdf$/i);
+    return match && `${url.origin}${match[1]}/html/${match[2]}.html`;
+  },
+  // IJCAI: /proceedings/2023/0001.pdf has its page at /proceedings/2023/1.
+  url => {
+    if (!/^(?:www\.)?ijcai\.org$/i.test(url.hostname))
+      return null;
+    const match = url.pathname.match(/^\/proceedings\/(\d{4})\/(\d+)\.pdf$/i);
+    return match && `${url.origin}/proceedings/${match[1]}/${Number(match[2])}`;
+  },
+  // JMLR: /papers/volume24/22-1144/22-1144.pdf has its page at /papers/v24/22-1144.html.
+  url => {
+    if (!/^(?:www\.)?jmlr\.org$/i.test(url.hostname))
+      return null;
+    const match = url.pathname.match(/^\/papers\/volume(\d+)\/([^/]+)\/\2\.pdf$/i);
+    return match && `${url.origin}/papers/v${match[1]}/${match[2]}.html`;
+  },
+  // Open Journal Systems (e.g., AAAI at ojs.aaai.org): .../article/download/26000/25772
+  // (or .../article/view/26000/25772) has its page at .../article/view/26000.
+  url => {
+    const match = url.pathname.match(/^(.*\/article)\/(?:download|view)\/(\d+)\/\d+(?:\/\d+)?$/i);
+    return match && `${url.origin}${match[1]}/view/${match[2]}`;
+  },
+];
+
+function getHttpUrl(text, base) {
+  try {
+    const url = new URL(text, base);
+    return /^https?:$/.test(url.protocol) ? url : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function isPdfDownload(item) {
+  return item.mime === 'application/pdf' || /\.pdf$/i.test(basename(item.filename));
+}
+
+// The site a URL belongs to, for matching a PDF with tabs of the same site.
+function getSite(url) {
+  return url.hostname.toLowerCase().replace(/^www\./, '');
+}
+
+// Compare URLs regardless of protocol, `www.` and a trailing slash.
+function getComparableUrl(url) {
+  return `${getSite(url)}${url.pathname.replace(/\/$/, '')}${url.search}`;
+}
+
+// Return the http(s) URLs the PDF was downloaded from. A `blob:` download is traced back
+// to the most recently used tab whose URL ends with the file's name.
+function getPdfSourceUrls(item, openTabs) {
+  const urls = [item.finalUrl, item.url].map(url => getHttpUrl(url)).filter(Boolean);
+  if (urls.length)
+    return urls.filter((url, index) => urls.findIndex(other => other.href === url.href) === index);
+  if (!(item.finalUrl || item.url || '').startsWith('blob:'))
+    return [];
+  const filename = basename(item.filename).toLowerCase();
+  for (const tab of openTabs) {
+    const name = getUrlPathBasename(tab.url).toLowerCase();
+    if (name && (name === filename || `${name}.pdf` === filename))
+      return [getHttpUrl(tab.url)];
+  }
+  return [];
+}
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// Read the citation meta tags of a page, from its tab when it is open.
+async function readPageCitationMeta(url, openTabs, { fetchImpl, scripting }, timeoutMs) {
+  const tab = openTabs.find(tab => tab.url === url.href && !tab.discarded);
+  if (tab) {
+    try {
+      const [injection] = await withTimeout(scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => [...document.querySelectorAll('meta[name^="citation_" i]')]
+          .map(meta => [meta.getAttribute('name'), meta.getAttribute('content')]),
+      }), timeoutMs, `Timed out reading tab ${tab.id}`);
+      const meta = citationMetaFromPairs(injection?.result || []);
+      if (meta.size)
+        return meta;
+    } catch (error) {
+      console.warn(LOG_PREFIX, `Could not read the open tab of ${url.href}, fetching it instead.`, error);
+    }
+  }
+  // Send the site's cookies, which some sites need to tell a browser from a bot.
+  return readCitationMeta(await fetchTextWithTimeout(url.href, fetchImpl, timeoutMs, { credentials: 'include' }));
+}
+
+// Look the PDF's paper up on its page. Resolves to null when it cannot be found, or the
+// permission for the site was not granted, so the download keeps its name.
+export async function buildVenueFilenameAsync(item, {
+  fetchImpl = fetch,
+  storage = chrome.storage.sync,
+  permissions = chrome.permissions,
+  tabs = chrome.tabs,
+  scripting = chrome.scripting,
+  timeoutMs = VENUE_LOOKUP_TIMEOUT_MS,
+} = {}) {
+  const deadline = Date.now() + timeoutMs;
+  const hasPermission = url => permissions.contains({ origins: [`${url.origin}/*`] });
+  const openTabs = (await tabs.query({}))
+    .filter(tab => getHttpUrl(tab.url))
+    .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  const pdfUrls = [];
+  for (const url of getPdfSourceUrls(item, openTabs))
+    if (await hasPermission(url))
+      pdfUrls.push(url);
+  if (!pdfUrls.length)
+    return null;
+
+  const candidates = [];
+  const addCandidate = (pageUrl, trusted) => {
+    const url = getHttpUrl(pageUrl);
+    if (url && ![...pdfUrls, ...candidates.map(candidate => candidate.url)].some(other => other.href === url.href))
+      candidates.push({ url, trusted });
+  };
+  for (const pdfUrl of pdfUrls)
+    for (const rule of PAPER_PAGE_RULES)
+      addCandidate(rule(pdfUrl), true);
+  addCandidate(item.referrer, false);
+  const pdfSites = new Set(pdfUrls.map(getSite));
+  openTabs.filter(tab => pdfSites.has(getSite(getHttpUrl(tab.url))))
+    .slice(0, MAX_SAME_SITE_TABS)
+    .forEach(tab => addCandidate(tab.url, false));
+
+  const pdfKeys = new Set(pdfUrls.map(getComparableUrl));
+  for (const { url, trusted } of candidates) {
+    const remainingMs = Math.min(VENUE_PAGE_TIMEOUT_MS, deadline - Date.now());
+    if (remainingMs <= 0)
+      break;
+    if (!await hasPermission(url))
+      continue;
+    let meta;
+    try {
+      meta = await readPageCitationMeta(url, openTabs, { fetchImpl, scripting }, remainingMs);
+    } catch (error) {
+      console.warn(LOG_PREFIX, `Could not read the paper page ${url.href}.`, error);
+      continue;
+    }
+    const pdfOfPage = (meta.get('citation_pdf_url') || [])
+      .map(pdfUrl => getHttpUrl(pdfUrl, url))
+      .filter(Boolean);
+    if (!trusted && !pdfOfPage.some(pdfUrl => pdfKeys.has(getComparableUrl(pdfUrl))))
+      continue;
+    const articleInfo = citationMetaToArticleInfo(meta);
+    if (!articleInfo)
+      continue;
+    const id = meta.get('citation_doi')?.[0] || basename(item.filename).replace(/\.pdf$/i, '');
+    return formatWithUserOptions(id, articleInfo, storage);
+  }
+  return null;
+}
+
 // Return how to look up this download's paper, or null to leave it alone.
 function findPaperLookup(item) {
   const arxivId = getArxivIdFromDownload(item);
@@ -594,6 +810,8 @@ function findPaperLookup(item) {
   const doi = getDoiFromDownload(item);
   if (doi)
     return { id: doi, buildFilename: () => buildDoiFilenameAsync(doi) };
+  if (isPdfDownload(item))
+    return { id: basename(item.filename), buildFilename: () => buildVenueFilenameAsync(item) };
   return null;
 }
 
@@ -615,6 +833,10 @@ export function onDeterminingFilename(item, suggest) {
   }
   const { id } = lookup;
   lookup.buildFilename().then(filename => {
+    if (!filename) {
+      suggest();
+      return;
+    }
     console.log(LOG_PREFIX, `Renaming downloaded ${basename(item.filename)} to: ${filename}`);
     suggest({ filename, conflictAction: 'uniquify' });
   }).catch(error => {

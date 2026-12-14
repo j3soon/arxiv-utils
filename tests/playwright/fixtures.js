@@ -67,8 +67,25 @@ const articleXml = `<feed><entry>
   <link href="${abstractUrl}v2" />
 </entry></feed>`;
 
+// Loads the extension from `dir`. With `allSitesAccess`, a copy is loaded whose
+// manifest asks for the optional all-sites permission up front, because tests cannot
+// accept the browser's permission prompt.
+function prepareExtension(allSitesAccess, testInfo) {
+  if (!allSitesAccess)
+    return extensionPath;
+  const dir = testInfo.outputPath('extension');
+  fs.cpSync(extensionPath, dir, { recursive: true });
+  const manifestPath = path.join(dir, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.host_permissions = [...manifest.host_permissions, ...manifest.optional_host_permissions];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return dir;
+}
+
 const test = base.extend({
-  extension: async ({}, use, testInfo) => {
+  allSitesAccess: [false, { option: true }],
+  extension: async ({ allSitesAccess }, use, testInfo) => {
+    const extensionDir = prepareExtension(allSitesAccess, testInfo);
     // Give each test its own profile and download folder, so downloads that Chrome
     // handles itself never land in ~/Downloads or collide between parallel workers.
     const userDataDir = testInfo.outputPath('user-data');
@@ -80,8 +97,8 @@ const test = base.extend({
       channel: 'chromium',
       headless: true,
       args: [
-        `--disable-extensions-except=${extensionPath}`,
-        `--load-extension=${extensionPath}`,
+        `--disable-extensions-except=${extensionDir}`,
+        `--load-extension=${extensionDir}`,
       ],
     });
     try {
