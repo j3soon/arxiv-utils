@@ -119,6 +119,11 @@ test.describe('site rules', () => {
     expect(doiOf('https://www.biorxiv.org/content/10.1101/2020.03.22.002386v3.full.pdf', '2020.03.22.002386v3.full.pdf')).toBe('10.1101/2020.03.22.002386');
     expect(doiOf('https://www.medrxiv.org/content/10.1101/2020.04.14.20062463v2.full.pdf', '2020.04.14.20062463v2.full.pdf')).toBe('10.1101/2020.04.14.20062463');
     expect(doiOf('blob:https://viewer.test/abc', '2020.03.22.002386v3.full.pdf')).toBe('10.1101/2020.03.22.002386');
+    expect(doiOf('blob:https://viewer.test/abc', '2020.04.14.20062463v2.full.pdf')).toBe('10.1101/2020.04.14.20062463');
+    expect(doiOf('blob:https://viewer.test/abc', '2020.04.14.20062463v2.pdf')).toBe('10.1101/2020.04.14.20062463');
+    // Neither 6 nor 8 digits, or no version: not a bioRxiv or medRxiv PDF name.
+    expect(doiOf('blob:https://viewer.test/abc', '2020.04.14.2006246v2.full.pdf')).toBeNull();
+    expect(doiOf('blob:https://viewer.test/abc', '2020.04.14.20062463.pdf')).toBeNull();
   });
 
   test('finds PMLR paper pages', () => {

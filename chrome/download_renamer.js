@@ -55,7 +55,8 @@ const DOI_IN_PATH_REGEXP = /\b(10\.\d{4,9}\/[^?#\s/]+)$/;
 // a `blob:` download's name alone.
 const DOI_FILENAME_RULES = [
   { prefix: '10.1145', regexp: /^(\d{7}\.\d{7})(?:\.pdf)?$/i },  // ACM
-  { prefix: '10.1101', regexp: /^(\d{4}\.\d{2}\.\d{2}\.\d{6})v\d+(?:\.full)?(?:\.pdf)?$/i },  // bioRxiv, medRxiv
+  // bioRxiv DOIs end with 6 digits after the date, medRxiv DOIs with 8.
+  { prefix: '10.1101', regexp: /^(\d{4}\.\d{2}\.\d{2}\.\d{6}(?:\d{2})?)v\d+(?:\.full)?(?:\.pdf)?$/i },  // bioRxiv, medRxiv
 ];
 // bioRxiv and medRxiv PDF URLs end with the DOI plus a version, e.g.
 // https://www.biorxiv.org/content/10.1101/2023.01.01.522434v1.full.pdf.
