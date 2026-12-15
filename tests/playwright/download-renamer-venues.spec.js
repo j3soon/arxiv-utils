@@ -21,8 +21,6 @@ const neuripsPdfUrl = `https://proceedings.neurips.cc/paper_files/paper/2023/fil
 const neuripsPageUrl = `https://proceedings.neurips.cc/paper_files/paper/2023/hash/${neuripsHash}-Abstract-Conference.html`;
 const venueFilename = 'Sample Venue Paper, Grace Hopper et al., 2023.pdf';
 
-useDownloadTestHooks(test);
-
 // Serves `pages` (URL -> HTML) and counts how often each was requested, including by
 // the extension's service worker.
 async function routePages(context, pages) {
@@ -47,74 +45,80 @@ async function saveBlobOfOpenPdf(context, worker, pdfUrl) {
   return lastDownload(worker, 15000);
 }
 
-test.describe('with access to all sites', () => {
-  test.use({ allSitesAccess: true });
+// Tests that launch Chromium with the extension; only these need the download hooks,
+// which use the extension fixture.
+test.describe('in Chromium', () => {
+  useDownloadTestHooks(test);
 
-  test('renames NeurIPS PDFs from their abstract page', async ({ extension }) => {
+  test.describe('with access to all sites', () => {
+    test.use({ allSitesAccess: true });
+
+    test('renames NeurIPS PDFs from their abstract page', async ({ extension }) => {
+      const { context, worker } = extension;
+      const requests = await routePages(context, {
+        [neuripsPdfUrl]: '<title>PDF</title>',
+        [neuripsPageUrl]: paperPageHtml({ pdfUrl: neuripsPdfUrl }),
+      });
+      const item = await saveBlobOfOpenPdf(context, worker, neuripsPdfUrl);
+      expect(requests.get(neuripsPageUrl)).toBe(1);
+      expect(basename(item.filename)).toBe(venueFilename);
+    });
+
+    test('reads an open paper page of the same site when the PDF URL has no known pattern', async ({ extension }) => {
+      const { context, worker } = extension;
+      const pdfUrl = 'https://www.usenix.org/system/files/osdi22-hopper.pdf';
+      const paperUrl = 'https://www.usenix.org/conference/osdi22/presentation/hopper';
+      const otherUrl = 'https://www.usenix.org/conference/osdi22/presentation/turing';
+      const requests = await routePages(context, {
+        [pdfUrl]: '<title>PDF</title>',
+        [paperUrl]: paperPageHtml({ pdfUrl, date: '2022' }),
+        [otherUrl]: paperPageHtml({ title: 'Another Paper', pdfUrl: 'https://www.usenix.org/system/files/osdi22-turing.pdf' }),
+      });
+      for (const url of [paperUrl, otherUrl])
+        await (await context.newPage()).goto(url);
+      const item = await saveBlobOfOpenPdf(context, worker, pdfUrl);
+      // Read from the open tabs, not fetched again.
+      expect(requests.get(paperUrl)).toBe(1);
+      expect(requests.get(otherUrl)).toBe(1);
+      expect(basename(item.filename)).toBe('Sample Venue Paper, Grace Hopper et al., 2022.pdf');
+    });
+
+    test('keeps the name of PDFs whose page cannot be found', async ({ extension }) => {
+      const { context, worker } = extension;
+      const pdfUrl = 'https://example.test/files/notes.pdf';
+      await routePages(context, {
+        [pdfUrl]: '<title>PDF</title>',
+        'https://example.test/': '<title>No citation tags</title>',
+      });
+      await (await context.newPage()).goto('https://example.test/');
+      const item = await saveBlobOfOpenPdf(context, worker, pdfUrl);
+      expect(item.state).toBe('complete');
+      expect(basename(item.filename)).toBe('notes.pdf');
+    });
+
+    test('shows the permission as granted on the options page', async ({ extension }) => {
+      const page = await extension.context.newPage();
+      await page.goto(`chrome-extension://${extension.id}/options.html`);
+      await expect(page.locator('#new-rename-other-sites')).toBeChecked();
+      await expect(page.locator('#rename-other-sites')).toHaveText('Yes');
+    });
+  });
+
+  test('leaves PDFs from other sites alone without access to all sites', async ({ extension }) => {
     const { context, worker } = extension;
     const requests = await routePages(context, {
       [neuripsPdfUrl]: '<title>PDF</title>',
       [neuripsPageUrl]: paperPageHtml({ pdfUrl: neuripsPdfUrl }),
     });
     const item = await saveBlobOfOpenPdf(context, worker, neuripsPdfUrl);
-    expect(requests.get(neuripsPageUrl)).toBe(1);
-    expect(basename(item.filename)).toBe(venueFilename);
-  });
-
-  test('reads an open paper page of the same site when the PDF URL has no known pattern', async ({ extension }) => {
-    const { context, worker } = extension;
-    const pdfUrl = 'https://www.usenix.org/system/files/osdi22-hopper.pdf';
-    const paperUrl = 'https://www.usenix.org/conference/osdi22/presentation/hopper';
-    const otherUrl = 'https://www.usenix.org/conference/osdi22/presentation/turing';
-    const requests = await routePages(context, {
-      [pdfUrl]: '<title>PDF</title>',
-      [paperUrl]: paperPageHtml({ pdfUrl, date: '2022' }),
-      [otherUrl]: paperPageHtml({ title: 'Another Paper', pdfUrl: 'https://www.usenix.org/system/files/osdi22-turing.pdf' }),
-    });
-    for (const url of [paperUrl, otherUrl])
-      await (await context.newPage()).goto(url);
-    const item = await saveBlobOfOpenPdf(context, worker, pdfUrl);
-    // Read from the open tabs, not fetched again.
-    expect(requests.get(paperUrl)).toBe(1);
-    expect(requests.get(otherUrl)).toBe(1);
-    expect(basename(item.filename)).toBe('Sample Venue Paper, Grace Hopper et al., 2022.pdf');
-  });
-
-  test('keeps the name of PDFs whose page cannot be found', async ({ extension }) => {
-    const { context, worker } = extension;
-    const pdfUrl = 'https://example.test/files/notes.pdf';
-    await routePages(context, {
-      [pdfUrl]: '<title>PDF</title>',
-      'https://example.test/': '<title>No citation tags</title>',
-    });
-    await (await context.newPage()).goto('https://example.test/');
-    const item = await saveBlobOfOpenPdf(context, worker, pdfUrl);
+    expect(requests.get(neuripsPageUrl)).toBeUndefined();
     expect(item.state).toBe('complete');
-    expect(basename(item.filename)).toBe('notes.pdf');
+    expect(basename(item.filename)).toBe(`${neuripsHash}-Paper-Conference.pdf`);
+    const options = await context.newPage();
+    await options.goto(`chrome-extension://${extension.id}/options.html`);
+    await expect(options.locator('#new-rename-other-sites')).not.toBeChecked();
+    await expect(options.locator('#rename-other-sites')).toHaveText('No');
   });
-
-  test('shows the permission as granted on the options page', async ({ extension }) => {
-    const page = await extension.context.newPage();
-    await page.goto(`chrome-extension://${extension.id}/options.html`);
-    await expect(page.locator('#new-rename-other-sites')).toBeChecked();
-    await expect(page.locator('#rename-other-sites')).toHaveText('Yes');
-  });
-});
-
-test('leaves PDFs from other sites alone without access to all sites', async ({ extension }) => {
-  const { context, worker } = extension;
-  const requests = await routePages(context, {
-    [neuripsPdfUrl]: '<title>PDF</title>',
-    [neuripsPageUrl]: paperPageHtml({ pdfUrl: neuripsPdfUrl }),
-  });
-  const item = await saveBlobOfOpenPdf(context, worker, neuripsPdfUrl);
-  expect(requests.get(neuripsPageUrl)).toBeUndefined();
-  expect(item.state).toBe('complete');
-  expect(basename(item.filename)).toBe(`${neuripsHash}-Paper-Conference.pdf`);
-  const options = await context.newPage();
-  await options.goto(`chrome-extension://${extension.id}/options.html`);
-  await expect(options.locator('#new-rename-other-sites')).not.toBeChecked();
-  await expect(options.locator('#rename-other-sites')).toHaveText('No');
 });
 
 // The lookup, checked directly in Node with mocked browser APIs.
