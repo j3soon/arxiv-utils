@@ -115,5 +115,17 @@
   "filenameRulesMayExceedSyncStorage": {
     "message": "The filename replacement rules may exceed the browser sync storage limit.",
     "description": "Explains a possible reason extension options could not be saved."
+  },
+  "willRenameOtherSitePdfs": {
+    "message": "Will rename PDFs from other paper sites",
+    "description": "Label for the current setting for renaming PDFs from paper sites other than arXiv."
+  },
+  "renameOtherSitePdfs": {
+    "message": "Rename PDFs from other paper sites (e.g., NeurIPS, OpenReview, CVF)",
+    "description": "Label for the checkbox that grants access to all sites for renaming PDFs from paper sites other than arXiv."
+  },
+  "otherSitesNote": {
+    "message": "Note: Renaming PDFs from other paper sites asks for access to all sites, so the extension can read the citation details on the paper's page. It takes effect at once, without Update.",
+    "description": "Explains why renaming PDFs from other paper sites needs access to all sites and when it takes effect."
   }
 }

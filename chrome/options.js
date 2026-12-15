@@ -1,5 +1,7 @@
 const DEFAULT_FILENAME_FORMAT = '${title}, ${firstAuthor} et al., ${publishedYear}, v${version}.pdf';
 const DEFAULT_FILENAME_REPLACEMENT_RULES = '[]';
+// The optional permission that lets the download renamer read paper pages on any site.
+const ALL_SITES_ORIGINS = ['http://*/*', 'https://*/*'];
 
 function getFilenameReplacementRules(rulesText) {
   const rules = JSON.parse(rulesText);
@@ -87,9 +89,32 @@ async function restoreOptionsAsync() {
   document.querySelector("#download-save-as").innerText = getBooleanText(download_save_as);
 }
 
+// Renaming PDFs from other paper sites is the optional permission itself rather than a
+// stored option, so it is granted or removed as soon as the checkbox changes (a
+// permission can only be requested while handling the user's click).
+async function restoreOtherSitesPermissionAsync() {
+  const granted = await chrome.permissions.contains({ origins: ALL_SITES_ORIGINS });
+  document.querySelector("#new-rename-other-sites").checked = granted;
+  document.querySelector("#rename-other-sites").innerText = getBooleanText(granted);
+}
+
+async function onOtherSitesChangedAsync(e) {
+  try {
+    if (e.target.checked)
+      await chrome.permissions.request({ origins: ALL_SITES_ORIGINS });
+    else
+      await chrome.permissions.remove({ origins: ALL_SITES_ORIGINS });
+  } catch (error) {
+    console.error("Failed to change the permission for other sites.", error);
+  }
+  await restoreOtherSitesPermissionAsync();
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   localizePage();
+  document.querySelector("#new-rename-other-sites").addEventListener("change", onOtherSitesChangedAsync);
   await restoreOptionsAsync();
+  await restoreOtherSitesPermissionAsync();
 });
 const forms = [...document.getElementsByTagName("form")]
 forms.forEach(element => {

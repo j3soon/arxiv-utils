@@ -38,6 +38,50 @@ function getPageType(url) {
   }
   return null;
 }
+// On abstract pages, read the article info from the page's own citation meta tags, which
+// needs no request, instead of waiting for the arXiv API (which often takes 5-10 seconds
+// or fails). The fields match the API's: `citation_date` is the first version's date,
+// `citation_online_date` the shown version's, and the shown version is the one in the
+// submission history that is not a link. Returns undefined if the page lacks any of them.
+function getArticleInfoFromPage(pageType) {
+  const metaContents = (name) => [...document.querySelectorAll(`meta[name="${name}"]`)]
+    .map((el) => el.content.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const title = metaContents("citation_title")[0];
+  const dateRegexp = /^(\d{4})\/(\d{2})\/(\d{2})$/;
+  const publishedMatch = (metaContents("citation_date")[0] || "").match(dateRegexp);
+  const updatedMatch = (metaContents("citation_online_date")[0] || "").match(dateRegexp) || publishedMatch;
+  const versionEl = [...document.querySelectorAll(".submission-history strong")]
+    .find((el) => !el.querySelector("a") && /^\[v\d+\]$/.test(el.textContent.trim()));
+  if (!title || !publishedMatch || !versionEl)
+    return;
+  // Authors are given as "Last, First".
+  const names = metaContents("citation_author").map((author) => {
+    const commaIndex = author.indexOf(",");
+    return commaIndex === -1 ? author : `${author.slice(commaIndex + 1).trim()} ${author.slice(0, commaIndex).trim()}`;
+  });
+  const firstAuthor = names[0] || "";
+  const firstAuthorFamilyName = firstAuthor.split(" ").pop();
+  const [, publishedYear, publishedMonth, publishedDay] = publishedMatch;
+  const [, updatedYear, updatedMonth, updatedDay] = updatedMatch;
+  console.log(LOG_PREFIX, "Read article info from the abstract page.");
+  return {
+    escapedTitle: title,
+    newTitle: `${title} | ${pageType}`,
+    firstAuthor,
+    firstAuthorFamilyName,
+    firstAuthorFamilyNameLowerCase: firstAuthorFamilyName.toLowerCase(),
+    authors: names.join(", "),
+    publishedYear,
+    updatedYear,
+    publishedYear2Digits: publishedYear.slice(-2),
+    updatedYear2Digits: updatedYear.slice(-2),
+    publishedMonth,
+    updatedMonth,
+    publishedDay,
+    updatedDay,
+    version: versionEl.textContent.trim().slice(2, -1),
+  };
+}
 // Get article information through arXiv API asynchronously.
 // Ref: https://info.arxiv.org/help/api/user-manual.html#31-calling-the-api
 async function getArticleInfoAsync(id, pageType) {
@@ -50,6 +94,10 @@ async function getArticleInfoAsync(id, pageType) {
   const xmlDoc = await response.text();
   const parsedXML = new DOMParser().parseFromString(xmlDoc, 'text/xml');
   const entry = parsedXML.getElementsByTagName("entry")[0];
+  if (!entry) {
+    console.error(LOG_PREFIX, "Error: ArXiv API response has no entry.");
+    return;
+  }
   // title[0] is query string, title[1] is paper name.
   const title = entry.getElementsByTagName("title")[0].textContent;
   // Long titles will be split into multiple lines, with all lines except the first one starting with two spaces.
@@ -112,23 +160,32 @@ function getFilenameReplacementRules(rulesText) {
 }
 
 function formatFileName(filenameFormat, id, articleInfo) {
-  return filenameFormat
-    .replace('${title}', articleInfo.escapedTitle)
-    .replace('${firstAuthor}', articleInfo.firstAuthor)
-    .replace('${firstAuthorFamilyName}', articleInfo.firstAuthorFamilyName)
-    .replace('${firstAuthorFamilyNameLowerCase}', articleInfo.firstAuthorFamilyNameLowerCase)
-    .replace('${authors}', articleInfo.authors)
-    .replace('${publishedYear}', articleInfo.publishedYear)
-    .replace('${updatedYear}', articleInfo.updatedYear)
-    .replace('${publishedYear2Digits}', articleInfo.publishedYear2Digits)
-    .replace('${updatedYear2Digits}', articleInfo.updatedYear2Digits)
-    .replace('${publishedMonth}', articleInfo.publishedMonth)
-    .replace('${updatedMonth}', articleInfo.updatedMonth)
-    .replace('${publishedDay}', articleInfo.publishedDay)
-    .replace('${updatedDay}', articleInfo.updatedDay)
-    .replace('${version}', articleInfo.version)
-    .replace('${paperid}', id)
-  ;
+  const values = new Map([
+    ['title', articleInfo.escapedTitle],
+    ['firstAuthor', articleInfo.firstAuthor],
+    ['firstAuthorFamilyName', articleInfo.firstAuthorFamilyName],
+    ['firstAuthorFamilyNameLowerCase', articleInfo.firstAuthorFamilyNameLowerCase],
+    ['authors', articleInfo.authors],
+    ['publishedYear', articleInfo.publishedYear],
+    ['updatedYear', articleInfo.updatedYear],
+    ['publishedYear2Digits', articleInfo.publishedYear2Digits],
+    ['updatedYear2Digits', articleInfo.updatedYear2Digits],
+    ['publishedMonth', articleInfo.publishedMonth],
+    ['updatedMonth', articleInfo.updatedMonth],
+    ['publishedDay', articleInfo.publishedDay],
+    ['updatedDay', articleInfo.updatedDay],
+    ['version', articleInfo.version],
+    ['paperid', id],
+  ]);
+  // Substitute in one pass so values are literal and cannot expand later placeholders.
+  // Only the first occurrence of each placeholder is replaced.
+  const replaced = new Set();
+  return filenameFormat.replace(/\$\{(\w+)\}/g, (placeholder, name) => {
+    if (!values.has(name) || replaced.has(name))
+      return placeholder;
+    replaced.add(name);
+    return values.get(name);
+  });
 }
 
 function applyFilenameReplacementRules(fileName, rules) {
@@ -218,8 +275,8 @@ function addCustomLinksAsync(id) {
   console.log(LOG_PREFIX, "Added extra services links.")
 }
 
-async function enableDirectDownload(id, articleInfo) {
-  // Add direct download link.
+// Return the Direct Download filename and save-as option for the article.
+async function getDirectDownloadOptionsAsync(id, articleInfo) {
   const result = await browser.storage.sync.get({
     'filename_format': DEFAULT_FILENAME_FORMAT,
     'filename_replacement_rules': DEFAULT_FILENAME_REPLACEMENT_RULES,
@@ -230,15 +287,26 @@ async function enableDirectDownload(id, articleInfo) {
     formatFileName(result.filename_format, id, articleInfo),
     filenameReplacementRules
   );
+  return { fileName, saveAs: result.download_save_as };
+}
+
+// Make the Direct Download links work right away. `optionsPromise` resolves to the
+// result of getDirectDownloadOptionsAsync once the article info is known, or to
+// undefined if it could not be found.
+function enableDirectDownload(id, optionsPromise) {
   const directURL = `https://arxiv.org/pdf/${id}.pdf`;
   for (const downloadA of [DIRECT_DOWNLOAD_A_ID, MOBILE_DIRECT_DOWNLOAD_A_ID].map(id => document.getElementById(id)).filter(Boolean)) {
     downloadA.addEventListener('click', async function (e) {
       e.preventDefault();
+      // The link works before the article info arrives: wait for the filename, or fall
+      // back to the paper ID if there is none.
+      const options = await optionsPromise;
+      const fileName = options?.fileName ?? applyFilenameReplacementRules(`${id}.pdf`, []);
       try {
         const response = await browser.runtime.sendMessage({
           url: directURL,
           filename: fileName,
-          saveAs: result.download_save_as,
+          saveAs: options?.saveAs ?? false,
         });
         if (response?.downloadSupported !== false) {
           console.log(LOG_PREFIX, `Sending download message to download: ${fileName} from ${directURL}.`);
@@ -281,13 +349,26 @@ async function mainAsync() {
     console.error(LOG_PREFIX, "Error: Failed to get paper ID, aborted.");
     return;
   }
-  if (pageType === "Abstract")
+  let resolveDownloadOptions = () => {};
+  if (pageType === "Abstract") {
     addCustomLinksAsync(id);
-  const articleInfo = await getArticleInfoAsync(id, pageType);
+    enableDirectDownload(id, new Promise(resolve => { resolveDownloadOptions = resolve; }));
+  }
+  const articleInfo = (pageType === "Abstract" && getArticleInfoFromPage(pageType))
+    || await getArticleInfoAsync(id, pageType).catch(error => {
+      console.error(LOG_PREFIX, "Error: Failed to read the arXiv API response.", error);
+    });
+  if (!articleInfo) {
+    console.error(LOG_PREFIX, "Error: Failed to get article info, aborted.");
+    resolveDownloadOptions(undefined);
+    return;
+  }
   document.title = articleInfo.newTitle;
   console.log(LOG_PREFIX, `Set document title to: ${articleInfo.newTitle}.`);
   if (pageType === "Abstract")
-    await enableDirectDownload(id, articleInfo);
+    resolveDownloadOptions(await getDirectDownloadOptionsAsync(id, articleInfo).catch(error => {
+      console.error(LOG_PREFIX, "Error: Failed to build the download filename.", error);
+    }));
 }
 
 // Execute main logic.

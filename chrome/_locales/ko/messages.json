@@ -115,5 +115,17 @@
   "filenameRulesMayExceedSyncStorage": {
     "message": "파일명 치환 규칙이 브라우저 동기화 저장소의 용량 제한을 초과했을 수 있습니다.",
     "description": "Explains a possible reason extension options could not be saved."
+  },
+  "willRenameOtherSitePdfs": {
+    "message": "다른 논문 사이트의 PDF 이름 변경 여부",
+    "description": "Label for the current setting for renaming PDFs from paper sites other than arXiv."
+  },
+  "renameOtherSitePdfs": {
+    "message": "다른 논문 사이트의 PDF 이름 변경 (예: NeurIPS, OpenReview, CVF)",
+    "description": "Label for the checkbox that grants access to all sites for renaming PDFs from paper sites other than arXiv."
+  },
+  "otherSitesNote": {
+    "message": "참고: 다른 논문 사이트의 PDF 이름을 바꾸려면 논문 페이지의 인용 정보를 읽기 위해 모든 사이트에 대한 접근 권한이 필요합니다. 업데이트 없이 바로 적용됩니다.",
+    "description": "Explains why renaming PDFs from other paper sites needs access to all sites and when it takes effect."
   }
 }

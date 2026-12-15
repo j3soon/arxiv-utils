@@ -51,6 +51,10 @@
     "*://www.arxiv.org/*",
     "*://ar5iv.labs.arxiv.org/*"
   ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",

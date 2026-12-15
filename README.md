@@ -129,6 +129,11 @@ For ArXiv PDF / abstract tabs:
 - `Open in new tab`:
   - Default: `true`
   - Set to `false` to open in existing tab when clicking the action button.
+- (Chrome / Edge) `Rename PDFs from other paper sites`:
+  - Default: `false`
+  - Set to `true` to also rename PDFs downloaded from other paper sites, such as NeurIPS, OpenReview, CVF, IJCAI, JMLR, USENIX and AAAI. Checking it asks for access to all sites, which the extension uses to read the paper's citation details from its page; unchecking it removes that access. It takes effect immediately, without `Update`.
+  - The paper's page is found from the PDF's URL for NeurIPS, OpenReview, CVF, IJCAI, JMLR and Open Journal Systems sites such as AAAI. For other sites, the page you opened the PDF from, or an open tab of the same site, is used if its citation details name that PDF.
+  - PDFs saved from a `blob:` URL (e.g., by the Google Scholar PDF Reader) are renamed when the PDF's original URL is still open in a tab.
 - (Firefox) `Enable PDF redirection`:
   - Default: `true`
   - Set to `false` to disable PDF redirection. This will disallow renaming for PDF tabs.
@@ -145,6 +150,8 @@ For ArXiv PDF / abstract tabs:
 
 We do not gather your personal data. If in doubt, please refer to the source code.
 
+On Chrome and Edge, when a PDF named after its DOI is downloaded (e.g., from the ACM Digital Library, bioRxiv or medRxiv), or an ACL Anthology PDF named after its Anthology ID, the extension sends that paper's DOI to the [Crossref API](https://api.crossref.org) to look up the paper's title and authors for the filename. For a PMLR PDF, it loads the paper's page on [proceedings.mlr.press](https://proceedings.mlr.press) for the same purpose. If you turn on `Rename PDFs from other paper sites`, then for other downloaded PDFs it reads the paper's page from the site the PDF came from, from an open tab or by loading it with that site's cookies. No other data is sent.
+
 ### Chrome / Edge Permissions
 
 - `tabs`: On extension button click, open a new tab and move it to the right of the old active tab.
@@ -158,6 +165,7 @@ We do not gather your personal data. If in doubt, please refer to the source cod
 - `*://browse.arxiv.org/*`: Inject content scripts to existing tabs.
 - `*://www.arxiv.org/*`: Inject content scripts to existing tabs.
 - `*://ar5iv.labs.arxiv.org/*`: Inject content scripts to existing tabs.
+- `http://*/*`, `https://*/*` (optional, requested only when `Rename PDFs from other paper sites` is turned on): Read the citation details on the page of a downloaded paper from a site other than arXiv.
 
 ### Firefox Permissions
 
