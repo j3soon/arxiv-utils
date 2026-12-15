@@ -4,103 +4,107 @@ const { pathToFileURL } = require('url');
 const { test, paperId, abstractUrl, abstractHtml, abstractHtmlWithCitationMeta, pageFilename } = require('./fixtures');
 const { lastDownload, basename, saveFromViewer, newPageWithChromeDownloads, useDownloadTestHooks } = require('./download-helpers');
 
-useDownloadTestHooks(test);
+// Tests that launch Chromium with the extension; only these need the download hooks,
+// which use the extension fixture.
+test.describe('in Chromium', () => {
+  useDownloadTestHooks(test);
 
-test('renames arXiv PDFs saved from a blob: URL by another viewer', async ({ extension }) => {
-  const { context, worker } = extension;
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(`https://viewer.test/?name=${paperId}v2.pdf`);
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker);
-  expect(item.url).toMatch(/^blob:/);
-  expect(basename(item.filename)).toBe('Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf');
-});
-
-test('uses the configured filename format', async ({ extension }) => {
-  const { context, worker } = extension;
-  await worker.evaluate(() => chrome.storage.sync.set({ filename_format: '${title}.pdf' }));
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(`https://viewer.test/?name=${paperId}.pdf`);
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker);
-  expect(basename(item.filename)).toBe('Sample Paper, A Test.pdf');
-});
-
-// The listener answers asynchronously, so it must still release the download when the
-// arXiv lookup fails; otherwise the download would wait forever.
-for (const [failure, respond] of [
-  ['an HTTP error', route => route.fulfill({ status: 503, body: 'Service Unavailable' })],
-  ['an invalid response', route => route.fulfill({ status: 200, contentType: 'application/xml', body: '<feed></feed>' })],
-  ['an aborted request', route => route.abort('failed')],
-]) {
-  test(`keeps the original name when the arXiv lookup gets ${failure}`, async ({ extension }) => {
+  test('renames arXiv PDFs saved from a blob: URL by another viewer', async ({ extension }) => {
     const { context, worker } = extension;
-    let lookups = 0;
-    // Registered after the fixture's route, so it takes precedence.
-    await context.route('https://export.arxiv.org/api/query**', route => { lookups++; return respond(route); });
     const page = await newPageWithChromeDownloads(context);
     await page.goto(`https://viewer.test/?name=${paperId}v2.pdf`);
     await saveFromViewer(page, worker);
-    // Chrome releases a download whose listener never answers after about 15 seconds,
-    // so require the fallback to finish sooner; the mocked failures resolve immediately.
-    const item = await lastDownload(worker, 10000);
-    expect(lookups).toBe(1);
-    expect(item.state).toBe('complete');
-    expect(basename(item.filename)).toBe(`${paperId}v2.pdf`);
+    const item = await lastDownload(worker);
+    expect(item.url).toMatch(/^blob:/);
+    expect(basename(item.filename)).toBe('Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf');
   });
-}
 
-test('leaves non-arXiv blob downloads alone', async ({ extension }) => {
-  const { context, worker } = extension;
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto('https://viewer.test/?name=document.pdf');
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker);
-  expect(basename(item.filename)).toBe('document.pdf');
-});
+  test('uses the configured filename format', async ({ extension }) => {
+    const { context, worker } = extension;
+    await worker.evaluate(() => chrome.storage.sync.set({ filename_format: '${title}.pdf' }));
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto(`https://viewer.test/?name=${paperId}.pdf`);
+    await saveFromViewer(page, worker);
+    const item = await lastDownload(worker);
+    expect(basename(item.filename)).toBe('Sample Paper, A Test.pdf');
+  });
 
-test('real Direct Download still uses its own filename', async ({ extension }) => {
-  const { context, worker } = extension;
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(abstractUrl);
-  await expect(page.locator('#arxiv-utils-direct-download-a')).toHaveAttribute('href', '#');
-  await page.locator('#arxiv-utils-direct-download-a').click();
-  await lastDownload(worker);
-  // The content script runs once even if it is also injected by the background script,
-  // so one click starts one download.
-  const items = await worker.evaluate(() => chrome.downloads.search({}));
-  expect(items).toHaveLength(1);
-  expect(basename(items[0].filename)).toBe('Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf');
-});
+  // The listener answers asynchronously, so it must still release the download when the
+  // arXiv lookup fails; otherwise the download would wait forever.
+  for (const [failure, respond] of [
+    ['an HTTP error', route => route.fulfill({ status: 503, body: 'Service Unavailable' })],
+    ['an invalid response', route => route.fulfill({ status: 200, contentType: 'application/xml', body: '<feed></feed>' })],
+    ['an aborted request', route => route.abort('failed')],
+  ]) {
+    test(`keeps the original name when the arXiv lookup gets ${failure}`, async ({ extension }) => {
+      const { context, worker } = extension;
+      let lookups = 0;
+      // Registered after the fixture's route, so it takes precedence.
+      await context.route('https://export.arxiv.org/api/query**', route => { lookups++; return respond(route); });
+      const page = await newPageWithChromeDownloads(context);
+      await page.goto(`https://viewer.test/?name=${paperId}v2.pdf`);
+      await saveFromViewer(page, worker);
+      // Chrome releases a download whose listener never answers after about 15 seconds,
+      // so require the fallback to finish sooner; the mocked failures resolve immediately.
+      const item = await lastDownload(worker, 10000);
+      expect(lookups).toBe(1);
+      expect(item.state).toBe('complete');
+      expect(basename(item.filename)).toBe(`${paperId}v2.pdf`);
+    });
+  }
 
-test('names a Direct Download itself when the page had no article info', async ({ extension }) => {
-  const { context, worker } = extension;
-  // The abstract page has no metadata and the API fails, so the content script has no
-  // filename. Later requests for the abstract page (by the renamer) get the metadata.
-  let abstractRequests = 0;
-  await context.route('https://arxiv.org/abs/**', route => route.fulfill({
-    status: 200, contentType: 'text/html', body: abstractRequests++ ? abstractHtmlWithCitationMeta : abstractHtml,
-  }));
-  await context.route('https://export.arxiv.org/api/query**', route => route.fulfill({ status: 503, body: 'Service Unavailable' }));
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(abstractUrl);
-  await page.locator('#arxiv-utils-direct-download-a').click();
-  const item = await lastDownload(worker);
-  expect(basename(item.filename)).toBe(pageFilename);
-});
+  test('leaves non-arXiv blob downloads alone', async ({ extension }) => {
+    const { context, worker } = extension;
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto('https://viewer.test/?name=document.pdf');
+    await saveFromViewer(page, worker);
+    const item = await lastDownload(worker);
+    expect(basename(item.filename)).toBe('document.pdf');
+  });
 
-test('reads arXiv papers from their abstract page without the API', async ({ extension }) => {
-  const { context, worker } = extension;
-  const apiRequests = [];
-  await context.route('https://arxiv.org/abs/**', route =>
-    route.fulfill({ status: 200, contentType: 'text/html', body: abstractHtmlWithCitationMeta }));
-  await context.route('https://export.arxiv.org/api/query**', route => { apiRequests.push(route.request().url()); });
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(`https://viewer.test/?name=${paperId}v3.pdf`);
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker, 10000);
-  expect(basename(item.filename)).toBe(pageFilename);
-  expect(apiRequests).toEqual([]);
+  test('real Direct Download still uses its own filename', async ({ extension }) => {
+    const { context, worker } = extension;
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto(abstractUrl);
+    await expect(page.locator('#arxiv-utils-direct-download-a')).toHaveAttribute('href', '#');
+    await page.locator('#arxiv-utils-direct-download-a').click();
+    await lastDownload(worker);
+    // The content script runs once even if it is also injected by the background script,
+    // so one click starts one download.
+    const items = await worker.evaluate(() => chrome.downloads.search({}));
+    expect(items).toHaveLength(1);
+    expect(basename(items[0].filename)).toBe('Sample Paper, A Test, Jane Doe et al., 2025, v2.pdf');
+  });
+
+  test('names a Direct Download itself when the page had no article info', async ({ extension }) => {
+    const { context, worker } = extension;
+    // The abstract page has no metadata and the API fails, so the content script has no
+    // filename. Later requests for the abstract page (by the renamer) get the metadata.
+    let abstractRequests = 0;
+    await context.route('https://arxiv.org/abs/**', route => route.fulfill({
+      status: 200, contentType: 'text/html', body: abstractRequests++ ? abstractHtmlWithCitationMeta : abstractHtml,
+    }));
+    await context.route('https://export.arxiv.org/api/query**', route => route.fulfill({ status: 503, body: 'Service Unavailable' }));
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto(abstractUrl);
+    await page.locator('#arxiv-utils-direct-download-a').click();
+    const item = await lastDownload(worker);
+    expect(basename(item.filename)).toBe(pageFilename);
+  });
+
+  test('reads arXiv papers from their abstract page without the API', async ({ extension }) => {
+    const { context, worker } = extension;
+    const apiRequests = [];
+    await context.route('https://arxiv.org/abs/**', route =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: abstractHtmlWithCitationMeta }));
+    await context.route('https://export.arxiv.org/api/query**', route => { apiRequests.push(route.request().url()); });
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto(`https://viewer.test/?name=${paperId}v3.pdf`);
+    await saveFromViewer(page, worker);
+    const item = await lastDownload(worker, 10000);
+    expect(basename(item.filename)).toBe(pageFilename);
+    expect(apiRequests).toEqual([]);
+  });
 });
 
 // The lookup rules, checked directly in Node without a browser.

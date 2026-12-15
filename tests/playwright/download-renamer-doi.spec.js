@@ -44,8 +44,6 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => new Promise(resolve => server.close(resolve)));
 
-useDownloadTestHooks(test);
-
 // Mock Crossref: the known DOI returns a work, every other DOI is not found.
 async function mockCrossref(context) {
   const lookups = [];
@@ -59,51 +57,57 @@ async function mockCrossref(context) {
   return lookups;
 }
 
-test('renames ACM PDFs saved from a blob: URL by another viewer', async ({ extension }) => {
-  const { context, worker } = extension;
-  const lookups = await mockCrossref(context);
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(`https://viewer.test/?name=${acmDoiSuffix}.pdf`);
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker, 10000);
-  expect(lookups).toEqual([acmDoi]);
-  expect(basename(item.filename)).toBe(expectedFilename);
-});
+// Tests that launch Chromium with the extension; only these need the download hooks,
+// which use the extension fixture.
+test.describe('in Chromium', () => {
+  useDownloadTestHooks(test);
 
-test('renames PDFs downloaded from a URL containing their DOI', async ({ extension }) => {
-  const { context, worker } = extension;
-  const lookups = await mockCrossref(context);
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(serverUrl);
-  await page.locator('#paper').click();
-  const item = await lastDownload(worker, 10000);
-  expect(item.url).toBe(`${serverUrl}/doi/pdf/${acmDoi}`);
-  expect(lookups).toEqual([acmDoi]);
-  expect(basename(item.filename)).toBe(expectedFilename);
-});
+  test('renames ACM PDFs saved from a blob: URL by another viewer', async ({ extension }) => {
+    const { context, worker } = extension;
+    const lookups = await mockCrossref(context);
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto(`https://viewer.test/?name=${acmDoiSuffix}.pdf`);
+    await saveFromViewer(page, worker);
+    const item = await lastDownload(worker, 10000);
+    expect(lookups).toEqual([acmDoi]);
+    expect(basename(item.filename)).toBe(expectedFilename);
+  });
 
-test('leaves supplementary files under a DOI alone', async ({ extension }) => {
-  const { context, worker } = extension;
-  const lookups = await mockCrossref(context);
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto(serverUrl);
-  await page.locator('#supplement').click();
-  const item = await lastDownload(worker, 10000);
-  expect(lookups).toEqual([]);
-  expect(basename(item.filename)).toBe('appendix.pdf');
-});
+  test('renames PDFs downloaded from a URL containing their DOI', async ({ extension }) => {
+    const { context, worker } = extension;
+    const lookups = await mockCrossref(context);
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto(serverUrl);
+    await page.locator('#paper').click();
+    const item = await lastDownload(worker, 10000);
+    expect(item.url).toBe(`${serverUrl}/doi/pdf/${acmDoi}`);
+    expect(lookups).toEqual([acmDoi]);
+    expect(basename(item.filename)).toBe(expectedFilename);
+  });
 
-test('keeps the original name when Crossref does not know the DOI', async ({ extension }) => {
-  const { context, worker } = extension;
-  const lookups = await mockCrossref(context);
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto('https://viewer.test/?name=7654321.1234567.pdf');
-  await saveFromViewer(page, worker);
-  // Chrome releases an unanswered download after about 15 seconds; see the arXiv spec.
-  const item = await lastDownload(worker, 10000);
-  expect(lookups).toEqual(['10.1145/7654321.1234567']);
-  expect(item.state).toBe('complete');
-  expect(basename(item.filename)).toBe('7654321.1234567.pdf');
+  test('leaves supplementary files under a DOI alone', async ({ extension }) => {
+    const { context, worker } = extension;
+    const lookups = await mockCrossref(context);
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto(serverUrl);
+    await page.locator('#supplement').click();
+    const item = await lastDownload(worker, 10000);
+    expect(lookups).toEqual([]);
+    expect(basename(item.filename)).toBe('appendix.pdf');
+  });
+
+  test('keeps the original name when Crossref does not know the DOI', async ({ extension }) => {
+    const { context, worker } = extension;
+    const lookups = await mockCrossref(context);
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto('https://viewer.test/?name=7654321.1234567.pdf');
+    await saveFromViewer(page, worker);
+    // Chrome releases an unanswered download after about 15 seconds; see the arXiv spec.
+    const item = await lastDownload(worker, 10000);
+    expect(lookups).toEqual(['10.1145/7654321.1234567']);
+    expect(item.state).toBe('complete');
+    expect(basename(item.filename)).toBe('7654321.1234567.pdf');
+  });
 });
 
 // The detection and formatting rules, checked directly in Node without a browser.

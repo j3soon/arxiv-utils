@@ -18,8 +18,6 @@ const crossrefWorks = {
   },
 };
 
-useDownloadTestHooks(test);
-
 // Mock Crossref: known DOIs return a work, every other DOI is not found.
 async function mockCrossref(context) {
   const lookups = [];
@@ -34,39 +32,45 @@ async function mockCrossref(context) {
   return lookups;
 }
 
-test('renames ACL Anthology PDFs saved from a blob: URL by another viewer', async ({ extension }) => {
-  const { context, worker } = extension;
-  const lookups = await mockCrossref(context);
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto('https://viewer.test/?name=2023.acl-long.1v2.pdf');
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker, 10000);
-  expect(lookups).toEqual(['10.18653/v1/2023.acl-long.1']);
-  expect(basename(item.filename)).toBe('Sample ACL Paper, Grace Hopper et al., 2023.pdf');
-});
+// Tests that launch Chromium with the extension; only these need the download hooks,
+// which use the extension fixture.
+test.describe('in Chromium', () => {
+  useDownloadTestHooks(test);
 
-test('tries the older ACL DOI prefix for papers from 2014 and 2015', async ({ extension }) => {
-  const { context, worker } = extension;
-  const lookups = await mockCrossref(context);
-  await worker.evaluate(() => chrome.storage.sync.set({ filename_format: '${paperid} ${title}.pdf' }));
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto('https://viewer.test/?name=D14-1162.pdf');
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker, 10000);
-  expect(lookups).toEqual(['10.3115/v1/D14-1162']);
-  expect(basename(item.filename)).toBe('D14-1162 Sample EMNLP Paper.pdf');
-});
+  test('renames ACL Anthology PDFs saved from a blob: URL by another viewer', async ({ extension }) => {
+    const { context, worker } = extension;
+    const lookups = await mockCrossref(context);
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto('https://viewer.test/?name=2023.acl-long.1v2.pdf');
+    await saveFromViewer(page, worker);
+    const item = await lastDownload(worker, 10000);
+    expect(lookups).toEqual(['10.18653/v1/2023.acl-long.1']);
+    expect(basename(item.filename)).toBe('Sample ACL Paper, Grace Hopper et al., 2023.pdf');
+  });
 
-test('keeps the original name of ACL Anthology papers without a DOI', async ({ extension }) => {
-  const { context, worker } = extension;
-  const lookups = await mockCrossref(context);
-  const page = await newPageWithChromeDownloads(context);
-  await page.goto('https://viewer.test/?name=P05-1001.pdf');
-  await saveFromViewer(page, worker);
-  const item = await lastDownload(worker, 10000);
-  expect(lookups).toEqual(['10.3115/v1/P05-1001', '10.18653/v1/P05-1001']);
-  expect(item.state).toBe('complete');
-  expect(basename(item.filename)).toBe('P05-1001.pdf');
+  test('tries the older ACL DOI prefix for papers from 2014 and 2015', async ({ extension }) => {
+    const { context, worker } = extension;
+    const lookups = await mockCrossref(context);
+    await worker.evaluate(() => chrome.storage.sync.set({ filename_format: '${paperid} ${title}.pdf' }));
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto('https://viewer.test/?name=D14-1162.pdf');
+    await saveFromViewer(page, worker);
+    const item = await lastDownload(worker, 10000);
+    expect(lookups).toEqual(['10.3115/v1/D14-1162']);
+    expect(basename(item.filename)).toBe('D14-1162 Sample EMNLP Paper.pdf');
+  });
+
+  test('keeps the original name of ACL Anthology papers without a DOI', async ({ extension }) => {
+    const { context, worker } = extension;
+    const lookups = await mockCrossref(context);
+    const page = await newPageWithChromeDownloads(context);
+    await page.goto('https://viewer.test/?name=P05-1001.pdf');
+    await saveFromViewer(page, worker);
+    const item = await lastDownload(worker, 10000);
+    expect(lookups).toEqual(['10.3115/v1/P05-1001', '10.18653/v1/P05-1001']);
+    expect(item.state).toBe('complete');
+    expect(basename(item.filename)).toBe('P05-1001.pdf');
+  });
 });
 
 // The detection and parsing rules, checked directly in Node without a browser.
